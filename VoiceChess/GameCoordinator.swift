@@ -656,10 +656,8 @@ final class GameCoordinator: ObservableObject {
 	private func isActionableVoiceCommand(_ text: String) -> Bool {
 		if isHelpCommand(text) || isNewGameCommand(text)
 			|| isCancelPuzzleCommand(text) || isPuzzleStartCommand(text)
-			|| isRepeatCommand(text) || isHintCommand(text) || isBoardCalloutCommand(text)
-			|| isMoveHistoryCalloutCommand(text) || isUndoCommand(text)
-			|| pieceLocationWords(text).map({ $0.count >= 2 }) == true
-			|| rankCalloutArgument(text).map({ !$0.isEmpty }) == true
+			|| isRepeatCommand(text) || isHintCommand(text) || isUndoCommand(text)
+			|| SpokenReadoutCommand.match([text] + alternativeTranscripts) != nil
 			|| revertMoveArgument(text).map({ !$0.isEmpty }) == true {
 			return true
 		}
@@ -744,16 +742,8 @@ final class GameCoordinator: ObservableObject {
 			announce("A game is in progress. Say new game and confirm to choose puzzle mode.")
 			return
 		}
-		if isMoveHistoryCalloutCommand(rawText) {
-			callOutMoves()
-			return
-		}
-		if let words = pieceLocationWords(rawText) {
-			announcePieceLocations(words)
-			return
-		}
-		if let argument = rankCalloutArgument(rawText) {
-			callOutRank(argument)
+		if let command = SpokenReadoutCommand.match([rawText] + alternativeTranscripts, allowIncomplete: true) {
+			handleReadoutCommand(command)
 			return
 		}
 		if let argument = revertMoveArgument(rawText) {
@@ -790,10 +780,6 @@ final class GameCoordinator: ObservableObject {
 		}
 		if isHintCommand(rawText) {
 			requestHint()
-			return
-		}
-		if isBoardCalloutCommand(rawText) {
-			callOutBoard()
 			return
 		}
 		if isUndoCommand(rawText) {
@@ -888,7 +874,7 @@ final class GameCoordinator: ObservableObject {
 	private func announceHelp() {
 		let message: String
 		if gameStarted {
-			message = "Say a chess move such as Pawn to E Four.  Other commands: Hint. Repeat. Undo. Call out the board. Call out rank four. Call out moves. Revert to move 3. Or new game. To locate a piece, ask where is the white queen, or where are the black bishops."
+			message = "Say a chess move such as Pawn to E Four. Other commands include hint, repeat, undo, revert to move three, and new game. For a readout, try call out the board, tell me rank four, show me the moves, or tell me where the black bishops are."
 		} else {
 			message = "Say white, black, random, or puzzle for the game choice. For a puzzle, choose mate in one, two, or three. Game difficulties are 1 to 8 (Maia ELO 600 to 2000) 9 to 11 (Stockfish ELO 2200 to 3000) 12 (Stockfish full strength)"
 		}
@@ -961,7 +947,9 @@ final class GameCoordinator: ObservableObject {
 		playerColor = snapshot.playerColor
 		moveHistory = snapshot.moveHistory
 		lastComputerAnnouncement = snapshot.lastComputerAnnouncement
-		lastMoveAnnouncement = snapshot.lastMoveAnnouncement
+		lastMoveAnnouncement = snapshot.mode == .standard
+			? lastRecordedComputerMoveAnnouncement() ?? snapshot.lastMoveAnnouncement
+			: snapshot.lastMoveAnnouncement
 		startGameAfterColorAnnouncement = false
 		activePuzzle = puzzle
 		puzzleModeActive = snapshot.mode == .puzzle
@@ -1021,19 +1009,6 @@ final class GameCoordinator: ObservableObject {
 		return false
 	}
 
-	private func isBoardCalloutCommand(_ text: String) -> Bool {
-		let words = text.lowercased()
-			.components(separatedBy: CharacterSet.alphanumerics.inverted)
-			.filter { !$0.isEmpty }
-		let phrase = words.joined(separator: " ")
-		return ["call out the board", "call out board", "callout the board", "describe the board", "read the board", "board position"].contains(phrase)
-	}
-
-	private func isMoveHistoryCalloutCommand(_ text: String) -> Bool {
-		["call out moves", "call out the moves", "callout moves", "read moves", "read the moves", "read move history"]
-			.contains(normalizedCommand(text))
-	}
-
 	private func isUndoCommand(_ text: String) -> Bool {
 		let words = text.lowercased()
 			.components(separatedBy: CharacterSet.alphanumerics.inverted)
@@ -1056,6 +1031,7 @@ final class GameCoordinator: ObservableObject {
 
 		guard engine.undoLastMove(), engine.undoLastMove() else { return }
 		moveHistory.removeLast(2)
+		lastMoveAnnouncement = lastRecordedComputerMoveAnnouncement()
 		persistCheckpoint()
 		let message = "Undone. Your move again."
 		lastComputerAnnouncement = message
@@ -1063,68 +1039,29 @@ final class GameCoordinator: ObservableObject {
 		synthesizer.speak(message)
 	}
 
-	private func callOutBoard() {
-		beginBoardRead(purpose: .callout, mateIn: nil)
-	}
-
-	private func rankCalloutArgument(_ text: String) -> String? {
-		let words = text.lowercased().split(whereSeparator: \.isWhitespace)
-		guard words.prefix(3).elementsEqual(["call", "out", "rank"]) else { return nil }
-		return words.dropFirst(3).joined(separator: " ").trimmingCharacters(in: CharacterSet(charactersIn: ".,!?"))
-	}
-
-	private func callOutRank(_ argument: String) {
-		guard gameStarted, !puzzleSelectionPending else {
-			announce("Start a game or puzzle to call out a rank.")
+	private func handleReadoutCommand(_ command: SpokenReadoutCommand) {
+		guard command == .moves || (gameStarted && !puzzleSelectionPending) else {
+			announce("Start a game or puzzle to hear a board readout.")
 			return
 		}
-		guard let rank = spokenNumber(from: argument, through: 8), (1...8).contains(rank) else {
-			announce("Say call out rank followed by a number from 1 to 8.")
-			return
-		}
-		let message = engine.spokenBoardRow(rank: rank)
-		announce(message, readout: message)
-	}
-
-	private func pieceLocationWords(_ text: String) -> ArraySlice<Substring>? {
-		let words = normalizedCommand(text).split(separator: " ")
-		guard words.count >= 2, words[0] == "where",
-			  ["is", "are", "s", "re"].contains(words[1]) else { return nil }
-		var arguments = words.dropFirst(2)
-		if arguments.first == "the" { arguments = arguments.dropFirst() }
-		if arguments.last == "please" { arguments = arguments.dropLast() }
-		return arguments
-	}
-
-	private func pieceLocationTarget(_ words: ArraySlice<Substring>, matcher: SpokenMoveMatcher? = nil) -> (colour: Piece.Color, kind: Piece.Kind)? {
-		guard words.count == 2, let colourWord = words.first, let pieceWord = words.last else { return nil }
-		func colourNames(_ colour: Piece.Color) -> [String] { [colour.description.lowercased()] }
-		func pieceNames(_ kind: Piece.Kind) -> [String] {
-			let name = kind.description.lowercased()
-			return kind == .pawn ? [name, "pawns", "paws"] : [name, name + "s"]
-		}
-		let colours = Piece.Color.allCases
-		let pieces = Piece.Kind.allCases
-		guard let colour = colours.first(where: { colourNames($0).contains(String(colourWord)) })
-			?? matcher?.closestWord(to: String(colourWord), candidates: colours, spellings: colourNames),
-			  let kind = pieces.first(where: { pieceNames($0).contains(String(pieceWord)) })
-			?? matcher?.closestWord(to: String(pieceWord), candidates: pieces, spellings: pieceNames) else { return nil }
-		return (colour, kind)
-	}
-
-	private func announcePieceLocations(_ words: ArraySlice<Substring>) {
-		guard gameStarted, !puzzleSelectionPending else {
-			announce("Start a game or puzzle to locate pieces.")
-			return
-		}
-		let readings = [words] + alternativeTranscripts.compactMap(pieceLocationWords)
-		let exact = readings.lazy.compactMap { self.pieceLocationTarget($0) }.first
-		guard let (colour, kind) = exact ?? readings.lazy.compactMap({
-			self.pieceLocationTarget($0, matcher: .shared)
-		}).first else {
+		switch command {
+		case .board:
+			beginBoardRead(purpose: .callout, mateIn: nil)
+		case .rank(let rank):
+			let message = engine.spokenBoardRow(rank: rank)
+			announce(message, readout: message)
+		case .pieces(let colour, let kind):
+			announcePieceLocations(colour: colour, kind: kind)
+		case .invalidRank:
+			announce("Name a rank from one to eight. For example, tell me rank four.")
+		case .invalidPieces:
 			announce("Name a colour and piece. For example, where are the black bishops?")
-			return
+		case .moves:
+			callOutMoves()
 		}
+	}
+
+	private func announcePieceLocations(colour: Piece.Color, kind: Piece.Kind) {
 		let squares = engine.board.position.pieces.compactMap { piece in
 			piece.color == colour && piece.kind == kind ? piece.square : nil
 		}.sorted { $0.notation < $1.notation }
@@ -1150,6 +1087,15 @@ final class GameCoordinator: ObservableObject {
 			guard !san.isEmpty else { return nil }
 			return (index, author, san)
 		}
+	}
+
+	private func lastRecordedComputerMoveAnnouncement() -> String? {
+		let moves = recordedMoves
+		guard let index = moves.lastIndex(where: { $0.author == .computer }) else { return nil }
+		let san = moves[index].san
+		let assistance = selectedDifficulty.assistanceLevel
+		let origin = assistance == .one ? engine.moveOrigin(for: san, at: index) : nil
+		return engine.computerMoveAnnouncement(for: san, from: origin, assistance: assistance)
 	}
 
 	private func callOutMoves() {
@@ -1209,9 +1155,7 @@ final class GameCoordinator: ObservableObject {
 		moveHistory.removeSubrange((moves[number - 1].historyIndex + 1)...)
 		clearBoardRead()
 		pendingDangerAnnouncement = nil
-		lastMoveAnnouncement = moves.prefix(number).last(where: { $0.author == .computer }).map {
-			"I play \(engine.spokenRepresentation(for: $0.san))."
-		}
+		lastMoveAnnouncement = lastRecordedComputerMoveAnnouncement()
 		let message = "Reverted to move \(number)."
 		let opponentToMove = engine.board.position.sideToMove != playerColor.pieceColor
 		if let puzzle = activePuzzle {
@@ -1740,22 +1684,23 @@ final class GameCoordinator: ObservableObject {
 
 	private func announceAIMove(_ aiMove: (san: String, start: Square, end: Square), respondingTo playerSan: String?) {
 		moveHistory.append("AI: \(aiMove.san)")
-		let aiSpoken = engine.spokenRepresentation(for: aiMove.san)
-		let moveAnnouncement = "I play \(aiSpoken)."
+		let assistance = selectedDifficulty.assistanceLevel
+		let moveAnnouncement = engine.computerMoveAnnouncement(for: aiMove.san, from: aiMove.start, assistance: assistance)
 		lastMoveAnnouncement = moveAnnouncement
-		if finishGameIfNeeded(lastMove: aiMove.san) { return }
-		pendingDangerAnnouncement = engine.immediateDangerAnnouncement(for: playerColor == .white ? .white : .black)
+		if finishGameIfNeeded(moveAnnouncement: moveAnnouncement) { return }
+		pendingDangerAnnouncement = engine.immediateDangerAnnouncement(
+			for: playerColor == .white ? .white : .black, assistance: assistance
+		)
 
-		let speechText = playerSan.map {
-			"You played \(engine.spokenRepresentation(for: $0)). I play \(aiSpoken)."
-		} ?? "I play \(aiSpoken)."
+		let playerAnnouncement = playerSan.map { "You played \(engine.spokenRepresentation(for: $0)). " } ?? ""
+		let speechText = playerAnnouncement + moveAnnouncement
 		lastComputerAnnouncement = speechText
 		currentState = .speakingResponse(speechText)
 		persistCheckpoint()
 		synthesizer.speak(speechText)
 	}
 	
-	private func finishGameIfNeeded(lastMove: String? = nil) -> Bool {
+	private func finishGameIfNeeded(moveAnnouncement: String? = nil) -> Bool {
 		let result: String
 		switch engine.board.state {
 		case .checkmate(let matedColor):
@@ -1766,8 +1711,7 @@ final class GameCoordinator: ObservableObject {
 		default: return false
 		}
 		currentState = .gameOver(result)
-		let announcement = lastMove.map { "I play \(engine.spokenRepresentation(for: $0)). " } ?? ""
-		let speechText = announcement + result
+		let speechText = moveAnnouncement.map { $0 + " " + result } ?? result
 		lastComputerAnnouncement = speechText
 		persistCheckpoint()
 		synthesizer.speak(speechText)

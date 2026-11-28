@@ -40,7 +40,9 @@ struct SpokenMoveMatcher {
 	static let shared = SpokenMoveMatcher(dictionaryURL: Bundle.main.url(forResource: "cmudict", withExtension: "txt"))
 
 	// Scores are edits per expected phoneme. Transcript rank is a small tie-breaker.
-	static let maximumCost = 2.0//0.44
+	private static let maximumCost = 0.44
+	private static let maximumCostWithMoveConnector = 0.56
+	private static let moveConnectors: Set<String> = ["to", "two", "too", "takes", "take", "captures", "capture"]
 	static let automaticCost = 0.18
 	static let minimumLead = 0.055
 	static let alternativeCost = 0.04
@@ -108,7 +110,7 @@ struct SpokenMoveMatcher {
 		return result.isEmpty ? nil : result
 	}
 
-	private func readings(of words: [String]) -> [[Phone]] {
+	private func wordReadings(of words: [String]) -> [[String]] {
 		// ASR may print a run of sounds as digits. Read each number as digits,
 		// as a cardinal, or as a leading digit followed by a cardinal.
 		var variants: [[String]] = [[]]
@@ -129,7 +131,11 @@ struct SpokenMoveMatcher {
 			}
 			variants = Array(variants.flatMap { prefix in options.map { prefix + $0 } }.prefix(12))
 		}
-		return variants.compactMap(phones)
+		return variants
+	}
+
+	private func readings(of words: [String]) -> [[Phone]] {
+		wordReadings(of: words).compactMap(phones)
 	}
 
 	// Related phonemes cost less to substitute. Each other edit costs one.
@@ -163,16 +169,21 @@ struct SpokenMoveMatcher {
 	}
 
 	func closestWord<Value>(to word: String, candidates: [Value], spellings: (Value) -> [String]) -> Value? {
-		guard let heard = phones([word]) else { return nil }
+		closestPhrase(to: word, candidates: candidates, maximumCost: 0.6, spellings: spellings)
+	}
+
+	func closestPhrase<Value>(to phrase: String, candidates: [Value], maximumCost: Double, spellings: (Value) -> [String]) -> Value? {
+		let heard = readings(of: tokens(phrase))
+		guard !heard.isEmpty else { return nil }
 		let ranked = candidates.compactMap { candidate -> (value: Value, cost: Double)? in
 			let cost = spellings(candidate).compactMap { spelling -> Double? in
-				guard let expected = phones([spelling]) else { return nil }
-				return distance(heard, expected)
+				guard let expected = readings(of: tokens(spelling)).first else { return nil }
+				return heard.map { distance($0, expected) }.min()
 			}.min()
 			return cost.map { (candidate, $0) }
 		}.sorted { $0.cost < $1.cost }
 		// A short word offers little evidence, so require a close match with a clear lead.
-		guard let best = ranked.first, best.cost <= 0.6,
+		guard let best = ranked.first, best.cost <= maximumCost,
 			  ranked.dropFirst().first.map({ $0.cost - best.cost > Self.minimumLead }) ?? true else { return nil }
 		return best.value
 	}
@@ -180,7 +191,12 @@ struct SpokenMoveMatcher {
 	func scores(for text: String, candidates: [SpokenMoveCandidate]) -> [String: Double] {
 		let words = tokens(text)
 		guard !words.isEmpty, words.count <= 14 else { return [:] }
-		let heard = readings(of: words)
+		let heard = wordReadings(of: words).compactMap { reading -> (phones: [Phone], limit: Double)? in
+			guard let phones = phones(reading) else { return nil }
+			// An interior move connector also counts when dictation folded it into a number.
+			let hasConnector = reading.dropFirst().dropLast().contains(where: Self.moveConnectors.contains)
+			return (phones, hasConnector ? Self.maximumCostWithMoveConnector : Self.maximumCost)
+		}
 		guard !heard.isEmpty else { return [:] }
 		var phraseCosts = [String: Double]()
 		var result = [String: Double]()
@@ -192,10 +208,12 @@ struct SpokenMoveMatcher {
 					cost = cached
 				} else {
 					guard let expected = readings(of: tokens(phrase)).first else { continue }
-					let limit = expected.count < 5 ? 0.12 : Self.maximumCost
-					let best = heard.filter { abs($0.count - expected.count) <= Int(2 * Double(expected.count) * limit) }
-						.map { distance($0, expected) }.min() ?? .infinity
-					cost = best <= limit ? best : .infinity
+					cost = heard.compactMap { reading -> Double? in
+						let limit = expected.count < 5 ? 0.12 : reading.limit
+						guard abs(reading.phones.count - expected.count) <= Int(2 * Double(expected.count) * limit) else { return nil }
+						let score = distance(reading.phones, expected)
+						return score <= limit ? score : nil
+					}.min() ?? .infinity
 					phraseCosts[phrase] = cost
 				}
 				if cost.isFinite { result[move.uci] = min(result[move.uci] ?? .infinity, cost) }

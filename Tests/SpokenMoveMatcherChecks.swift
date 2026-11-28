@@ -33,7 +33,7 @@ struct SpokenMoveMatcherChecks {
 		let secondRook = SpokenMoveCandidate(uci: "h5a5", piece: "rook", captures: false)
 		let ambiguous = matcher.scores(for: "boot two-eighty-five", candidates: moves + [secondRook])
 		precondition(ambiguous["a1a5"] == ambiguous["h5a5"])
-		for text in ["buy me five coffees", "turn off the light", "good morning"] {
+		for text in ["buy me five coffees", "buy me five", "look at five", "take five", "turn off the light", "good morning"] {
 			precondition(matcher.scores(for: text, candidates: moves).isEmpty, text)
 		}
 		let colours = ["black", "white"]

@@ -1,6 +1,18 @@
 import Foundation
 import ChessKit
-import SFEngine
+
+enum AssistanceLevel {
+	case one, two, three
+
+	func warnsOfDanger(pieceValue: Int, materialLoss: Int) -> Bool {
+		guard materialLoss > 0 else { return false }
+		switch self {
+		case .one: return true
+		case .two: return materialLoss >= 3 || pieceValue >= 5
+		case .three: return false
+		}
+	}
+}
 
 enum ChessDifficulty: String, CaseIterable, Identifiable, Codable {
 	case one = "1"
@@ -67,6 +79,15 @@ enum ChessDifficulty: String, CaseIterable, Identifiable, Codable {
 		case .ten: 2700
 		case .eleven: 3000
 		case .one, .two, .three, .four, .five, .six, .seven, .eight, .twelve: nil
+		}
+	}
+
+	var assistanceLevel: AssistanceLevel {
+		guard let elo = maiaElo ?? estimatedStockfishElo else { return .three }
+		switch elo {
+		case ...1000: return .one
+		case ...1600: return .two
+		default: return .three
 		}
 	}
 
@@ -180,7 +201,8 @@ final class ChessEngineManager {
 			"promote to knight", "board", "repeat", "undo", "hint", "suggest a move", "new game", "random", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
 			"level one", "level two", "level three", "level four", "level five", "level six", "level seven", "level eight", "level nine", "level ten", "level eleven", "level twelve", "yes", "no",
 			"puzzle", "puzzle mode", "mate in one", "mate in two", "mate in three", "next puzzle", "continue", "repeat", "cancel",
-			"call out moves", "call out the moves", "read the moves", "revert to move", "where is the", "where are the", "call out rank"
+			"call out the board", "call out the moves", "read the moves", "revert to move", "where is the", "where are the",
+			"call out rank", "tell me", "tell me where", "show me", "move history", "the black bishops"
 		]
 		let allPhrases = commonPhrases + legalCapturePhrases.sorted() + destinations.sorted()
 			+ coordinateDestinations.sorted() + legalQuietMovePhrases.sorted()
@@ -249,43 +271,60 @@ final class ChessEngineManager {
 		return pieces.isEmpty ? "Rank \(rank) is empty." : "Rank \(rank): \(pieces.joined(separator: "; "))."
 	}
 
-	/// Finds a high-value piece that can be captured immediately without a legal recapture.
-	func immediateDangerAnnouncement(for playerColor: Piece.Color) -> String? {
-		guard board.position.sideToMove == playerColor,
+	/// Describes the most costly immediate capture for each piece at risk.
+	func immediateDangerAnnouncement(for playerColor: Piece.Color, assistance: AssistanceLevel) -> String? {
+		guard assistance != .three, board.position.sideToMove == playerColor,
 			  case .active = board.state else { return nil }
 
-		var threats: [(target: Square, victim: Piece, attacker: Piece, canRecapture: Bool, materialLoss: Int)] = []
+		// Give the opponent a hypothetical turn. The current en passant right belongs to the player.
+		var fields = board.position.fen.split(separator: " ").map(String.init)
+		fields[1] = playerColor == .white ? "b" : "w"
+		fields[3] = "-"
+		guard let position = Position(fen: fields.joined(separator: " ")) else { return nil }
+		let opponentBoard = Board(position: position)
+		var threats: [Square: (victim: Piece, attacker: Piece, canRecapture: Bool, materialLoss: Int)] = [:]
 		for attackerSquare in Square.allCases {
 			guard let attacker = board.position.piece(at: attackerSquare),
 				  attacker.color == playerColor.opposite else { continue }
-			for target in board.legalMoves(forPieceAt: attackerSquare) {
+			for target in opponentBoard.legalMoves(forPieceAt: attackerSquare) {
 				guard let victim = board.position.piece(at: target),
-					  victim.color == playerColor,
-					  victim.kind != .king,
-					  pieceValue(victim.kind) >= 3 else { continue }
+					  victim.color == playerColor, victim.kind != .king else { continue }
 
-				var afterCapture = board
-				guard afterCapture.move(pieceAt: attackerSquare, to: target) != nil else { continue }
+				var afterCapture = opponentBoard
+				guard let capture = afterCapture.move(pieceAt: attackerSquare, to: target) else { continue }
+				let promotes: Bool
+				if case .promotion = afterCapture.state {
+					promotes = true
+					afterCapture.completePromotion(of: capture, to: .queen)
+				} else {
+					promotes = false
+				}
 				let canRecapture = Square.allCases.contains { defenderSquare in
 					guard let defender = afterCapture.position.piece(at: defenderSquare),
 						  defender.color == playerColor else { return false }
 					return afterCapture.legalMoves(forPieceAt: defenderSquare).contains(target)
 				}
-				let materialLoss = pieceValue(victim.kind) - (canRecapture ? pieceValue(attacker.kind) : 0)
-				if materialLoss > 0 {
-					threats.append((target, victim, attacker, canRecapture, materialLoss))
-				}
+				let value = pieceValue(victim.kind)
+				let attackerValue = pieceValue(attacker.kind)
+				let promotionGain = promotes ? pieceValue(.queen) - attackerValue : 0
+				let materialLoss = canRecapture ? value - attackerValue : value + promotionGain
+				guard assistance.warnsOfDanger(pieceValue: value, materialLoss: materialLoss),
+					  materialLoss > (threats[target]?.materialLoss ?? 0) else { continue }
+				threats[target] = (victim, attacker, canRecapture, materialLoss)
 			}
 		}
 
-		guard let threat = threats.max(by: { $0.materialLoss < $1.materialLoss }) else {
-			return nil
-		}
-		let warning = "Your \(threat.victim.kind) on \(threat.target.notation.uppercased()) is in danger. My \(threat.attacker.kind) on \(threat.attacker.square.notation.uppercased()) can take it."
-		if threat.canRecapture {
-			return "\(warning) You can take my \(threat.attacker.kind) back, but you would lose your \(threat.victim.kind) for my \(threat.attacker.kind)."
-		}
-		return "\(warning) You can't take my \(threat.attacker.kind) back."
+		guard !threats.isEmpty else { return nil }
+		return threats.values.sorted {
+			if $0.materialLoss != $1.materialLoss { return $0.materialLoss > $1.materialLoss }
+			return $0.victim.square.notation < $1.victim.square.notation
+		}.map { threat in
+			let warning = "Your \(threat.victim.kind) on \(threat.victim.square.notation.uppercased()) is in danger. My \(threat.attacker.kind) on \(threat.attacker.square.notation.uppercased()) can take it."
+			if threat.canRecapture {
+				return "\(warning) You can take it back, but you would lose your \(threat.victim.kind) for my \(threat.attacker.kind)."
+			}
+			return "\(warning) You can't take it back."
+		}.joined(separator: " ")
 	}
 
 	private func pieceValue(_ kind: Piece.Kind) -> Int {
@@ -693,8 +732,26 @@ final class ChessEngineManager {
 		return false
 	}
 	
-	/// Converts SAN string to natural spoken phrasing
-	func spokenRepresentation(for san: String) -> String {
+	func moveOrigin(for san: String, at index: Int) -> Square? {
+		guard previousBoards.indices.contains(index) else { return nil }
+		return Move(san: san, position: previousBoards[index].position)?.start
+	}
+
+	func computerMoveAnnouncement(for san: String, from origin: Square?, assistance: AssistanceLevel) -> String {
+		let short = spokenRepresentation(for: san)
+		switch assistance {
+		case .one:
+			let detailed = spokenRepresentation(for: san, origin: origin)
+			return "I play \(detailed), that's \(short)."
+		case .two:
+			return "I play \(short), that's \(short)."
+		case .three:
+			return "I play \(short)."
+		}
+	}
+
+	/// Converts SAN to natural spoken phrasing, optionally giving the full origin square.
+	func spokenRepresentation(for san: String, origin: Square? = nil) -> String {
 		var notation = san
 		var promotionName: String?
 		if let equalsIndex = notation.firstIndex(of: "=") {
@@ -708,41 +765,35 @@ final class ChessEngineManager {
 			}
 		}
 		if promotionName == nil {
-			if notation.hasPrefix("O-O-O") { return "castles queenside" + spokenSuffix(for: notation) }
-			if notation.hasPrefix("O-O") { return "castles kingside" + spokenSuffix(for: notation) }
-			if let disambiguatedMove = spokenDisambiguatedPieceMove(for: notation) { return disambiguatedMove }
+			if notation.hasPrefix("O-O") {
+				let queenside = notation.hasPrefix("O-O-O")
+				let suffix = spokenSuffix(for: notation)
+				if let origin {
+					let destinationFile = queenside ? "C" : "G"
+					return "King from \(origin.file.rawValue.uppercased()) \(origin.rank.value) to \(destinationFile) \(origin.rank.value)" + suffix
+				}
+				return (queenside ? "castles queenside" : "castles kingside") + suffix
+			}
+			if origin == nil, let disambiguatedMove = spokenDisambiguatedPieceMove(for: notation) {
+				return disambiguatedMove
+			}
 		}
 		let suffix = spokenSuffix(for: notation)
 		if notation.hasSuffix("#") || notation.hasSuffix("+") { notation.removeLast() }
-		var text = notation
-			.replacingOccurrences(of: "x", with: " takes ")
-		
-		if text.hasPrefix("N") { text = "Knight " + text.dropFirst() }
-		else if text.hasPrefix("B") { text = "Bishop " + text.dropFirst() }
-		else if text.hasPrefix("R") { text = "Rook " + text.dropFirst() }
-		else if text.hasPrefix("Q") { text = "Queen " + text.dropFirst() }
-		else if text.hasPrefix("K") { text = "King " + text.dropFirst() }
-		else if text.first?.isLowercase == true {
-			if let captureRange = text.range(of: " takes ") {
-				let sourceFile = String(text[..<captureRange.lowerBound]).uppercased()
-				let captureTarget = text[captureRange.upperBound...]
-				text = "Pawn from \(sourceFile) takes \(captureTarget.uppercased())"
-			} else {
-				text = "Pawn to " + text
-			}
+		let isCapture = notation.contains("x")
+		let pieceNames: [Character: String] = ["N": "Knight", "B": "Bishop", "R": "Rook", "Q": "Queen", "K": "King"]
+		let pieceName = notation.first.flatMap { pieceNames[$0] } ?? "Pawn"
+		let from: String
+		if let origin {
+			from = " from \(origin.file.rawValue.uppercased()) \(origin.rank.value)"
+		} else if isCapture, pieceName == "Pawn" {
+			from = " from \(notation.prefix(1).uppercased())"
+		} else {
+			from = ""
 		}
-		
-		let coordinateTokens = text.split(separator: " ", omittingEmptySubsequences: false).map { token in
-			let value = String(token)
-			let lowercased = value.lowercased()
-			if lowercased.count == 2,
-			   "abcdefgh".contains(lowercased.first!),
-			   "12345678".contains(lowercased.last!) {
-				return "\(lowercased.first!.uppercased()) \(lowercased.last!)"
-			}
-			return value
-		}
-		let moveText = coordinateTokens.joined(separator: " ")
+		let action = isCapture ? "takes" : "to"
+		let destination = notation.suffix(2)
+		let moveText = "\(pieceName)\(from) \(action) \(destination.prefix(1).uppercased()) \(destination.suffix(1))"
 		let promotionText = promotionName.map { " promotes to \($0)" } ?? ""
 		return moveText + promotionText + suffix
 	}

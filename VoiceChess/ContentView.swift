@@ -44,10 +44,8 @@ struct ContentView: View {
 			" • hint - get a move suggestion\n" +
 			" • repeat - repeat the last move announcement\n" +
 			" • undo - undo the last pair of moves\n" +
-			" • call out the board - announce the board state\n" +
-			" • call out rank N - announce the pieces on one rank\n" +
-			" • where are the black bishops? - locate pieces by colour and type\n" +
-			" • call out moves - read the move history\n" +
+			" • call out the board, tell me rank four, or show me the moves\n" +
+			" • tell me where the black bishops are - locate pieces by colour and type\n" +
 			" • revert to move N - ask before discarding moves after N\n" +
 			" • new game - ask to end this session and start a new game\n"
 		} else {
