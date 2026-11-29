@@ -82,6 +82,27 @@ nonisolated enum VoiceCommandClassifier {
 			.contains(normalizedCommand(text))
 	}
 
+	static func pronunciation(_ text: String) -> PronunciationSetting? {
+		let phrase = normalizedCommand(text)
+		let aliases: [PronunciationSetting: [String]] = [
+			.automatic: ["automatic", "auto", "system"],
+			.american: ["american", "us", "usa", "american english"],
+			.british: ["british", "uk", "british english"]
+		]
+		for (setting, names) in aliases {
+			let forms = names.flatMap { name in
+				["pronunciation \(name)", "\(name) pronunciation", "pronounce \(name)"]
+			}
+			if forms.contains(phrase) { return setting }
+		}
+		return nil
+	}
+
+	static func isPronunciationHelpCommand(_ text: String) -> Bool {
+		["pronunciation help", "pronunciations help", "pronunciation options", "accent help", "accent options"]
+			.contains(normalizedCommand(text))
+	}
+
 	static func isOverlongUtterance(_ text: String, isCrossword: Bool) -> Bool {
 		let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
 		let wordCount = trimmed.components(separatedBy: .whitespacesAndNewlines)

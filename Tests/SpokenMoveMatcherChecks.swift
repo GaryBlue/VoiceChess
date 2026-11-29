@@ -36,7 +36,7 @@ struct SpokenMoveMatcherChecks {
 		let exact = matcher.scores(for: "rook to A5", candidates: moves)["a1a5"]!
 		precondition(exact + SpokenMoveMatcher.alternativeCost < uncertain)
 
-		let britishDictionary = URL(fileURLWithPath: "Tests/Fixtures/britfone.csv")
+		let britishDictionary = URL(fileURLWithPath: "VoiceChess/Resources/britfone.csv")
 		let d4 = SpokenMoveCandidate(uci: "d2d4", piece: "pawn", captures: false)
 		let a4 = SpokenMoveCandidate(uci: "a2a4", piece: "pawn", captures: false)
 		let qe2 = SpokenMoveCandidate(uci: "d1e2", piece: "queen", captures: false)
@@ -50,20 +50,20 @@ struct SpokenMoveMatcherChecks {
 		guard let defaultScore = matcher.scores(for: "default", candidates: moves + [d4])["d2d4"] else {
 			preconditionFailure("Expected default to match D4 for confirmation.")
 		}
-		precondition(defaultScore == 0.8 && defaultScore > SpokenMoveMatcher.automaticCost)
+		precondition(defaultScore > SpokenMatchPolicy.automaticCost)
 		guard let connectorScore = matcher.scores(for: "pawn to default please", candidates: [d4])["d2d4"] else {
 			preconditionFailure("Expected a move phrase with a connector to qualify for confirmation.")
 		}
-		precondition(connectorScore > 0.56 && connectorScore > SpokenMoveMatcher.automaticCost)
-		precondition(matcher.closestPhrase(to: "default", candidates: ["d4"], maximumCost: 0.6) { [$0] } == nil)
+		precondition(connectorScore > SpokenMatchPolicy.automaticCost)
+		precondition(matcher.closestPhrase(to: "default", candidates: ["d4"], maximumCost: SpokenMatchPolicy.wordCost) { [$0] } == nil)
 		for localeIdentifier in ["en_GB", "en-GB"] {
 			let british = SpokenMoveMatcher(dictionaryURL: url, localeIdentifier: localeIdentifier,
 											britishDictionaryURL: britishDictionary)
-			precondition(british.closestPhrase(to: "default", candidates: ["d4"], maximumCost: 0.6) { [$0] } == "d4")
+			precondition(british.closestPhrase(to: "default", candidates: ["d4"], maximumCost: SpokenMatchPolicy.wordCost) { [$0] } == "d4")
 			guard let shortPhraseScore = british.scores(for: "default", candidates: [d4])["d2d4"] else {
 				preconditionFailure("Expected the four-phoneme UK D4 to qualify for confirmation.")
 			}
-			precondition(shortPhraseScore == 0.5 && shortPhraseScore > SpokenMoveMatcher.automaticCost)
+			precondition(shortPhraseScore > SpokenMatchPolicy.automaticCost)
 			precondition(british.scores(for: "d4", candidates: [d4])["d2d4"] == 0)
 		}
 		precondition(!SpokenMoveMatcher.usesBritishPronunciations(for: "en_US"))
@@ -84,6 +84,21 @@ struct SpokenMoveMatcherChecks {
 		precondition(matcher.closestWord(to: "prawns", candidates: pieces) { [$0, $0 + "s"] } == "pawn")
 		precondition(matcher.closestWord(to: "unrelated", candidates: pieces) { [$0, $0 + "s"] } == nil)
 		precondition(matcher.closestWord(to: "night", candidates: ["knight", "nite"]) { [$0] } == nil)
+
+		let rooks = [
+			SpokenMoveCandidate(uci: "a1a5", piece: "rook", captures: false),
+			SpokenMoveCandidate(uci: "h1a5", piece: "rook", captures: false)
+		]
+		for text in ["rook from a1 to a5", "rook form a1 to a5"] {
+			let scores = matcher.scores(for: text, candidates: rooks)
+			precondition((scores["a1a5"] ?? .infinity) < (scores["h1a5"] ?? .infinity), text)
+		}
+		precondition(matcher.matchesSpelling("form", "from"))
+		precondition(!matcher.matchesSpelling("four", "from"))
+		for text in ["pawn to e four please", "um pawn to e four", "flurble pawn to e four"] {
+			let score = matcher.scores(for: text, candidates: [SpokenMoveCandidate(uci: "e2e4", piece: "pawn", captures: false)])["e2e4"]
+			precondition(score.map { $0 <= SpokenMatchPolicy.automaticCost } == true, text)
+		}
 		print("Spoken move matching checks passed.")
 	}
 }

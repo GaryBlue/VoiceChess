@@ -212,11 +212,11 @@ enum VoiceGame: Codable {
 		}
 	}
 
-	func accepts(_ text: String) -> Bool {
+	func accepts(_ text: String, matcher: SpokenMoveMatcher = .shared) -> Bool {
 		switch self {
 		case .crossword: return CrosswordSpeech.parse(text) != nil
 		case .checkers(let game):
-			if case .moves = SpokenReadoutCommand.match([text]) { return true }
+			if case .moves = SpokenReadoutCommand.match([text], matcher: matcher) { return true }
 			guard let path = Self.checkersPath(text) else { return false }
 			return game.legalMoves.contains { $0.path == path }
 		case .connectFour:
@@ -263,7 +263,7 @@ enum VoiceGame: Codable {
 		_ readings: [String], legal: [CheckersGame.Move], matcher: SpokenMoveMatcher
 	) -> CheckersGame.Move? {
 		readings.prefix(8).lazy.compactMap { text in
-			matcher.closestPhrase(to: text, candidates: legal, maximumCost: 0.18) { move in
+			matcher.closestPhrase(to: text, candidates: legal, maximumCost: SpokenMatchPolicy.automaticCost) { move in
 				let squares = move.path.map(CheckersGame.spokenSquare)
 				return [move.spoken, squares.joined(separator: " to "), squares.joined(separator: " ")]
 			}

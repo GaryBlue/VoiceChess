@@ -1,5 +1,42 @@
 import Foundation
 
+/// Thresholds shared by move matching, readout commands, and coordinator decisions.
+enum SpokenMatchPolicy {
+	static let maximumCost = 2.0
+	static let destinationFileCost = 0.5
+	static let destinationRankCost = 0.4
+	static let automaticCost = 0.18
+	static let alternativeCost = 0.04
+	static let comparisonLead = 0.055
+	static let decisionLead = 0.08
+	static let wordCost = 0.6
+	static let connectorCost = 0.55
+	static let commandPrefixCost = 0.22
+	static let commandTargetCost = 0.30
+}
+
+enum PronunciationSetting: String, CaseIterable, Identifiable, Sendable {
+	case automatic, american, british
+
+	var id: String { rawValue }
+
+	var title: String {
+		switch self {
+		case .automatic: "Automatic"
+		case .american: "American English"
+		case .british: "British English"
+		}
+	}
+
+	var explanation: String {
+		switch self {
+		case .automatic: "Chooses the pronunciation dictionary from the system speech locale."
+		case .american: "Always uses the bundled CMUdict pronunciations, even on a UK locale."
+		case .british: "Uses the bundled Britfone pronunciations, with CMUdict as a fallback."
+		}
+	}
+}
+
 /// The phrase grammar describes what a player can say about one legal move.
 /// Equivalent moves retain separate identities even when their phrases coincide.
 struct SpokenMoveCandidate {
@@ -39,20 +76,40 @@ struct SpokenMoveCandidate {
 /// Weighted edit distance on phonemes. Word boundaries disappear after lookup,
 /// so merged and split words use the same alignment as ordinary substitutions.
 struct SpokenMoveMatcher: Sendable {
-	static let shared = SpokenMoveMatcher(dictionaryURL: Bundle.main.url(forResource: "cmudict", withExtension: "txt"))
+	static let shared = SpokenMoveMatcher.configured()
 
 	// Scores are edits per expected phoneme. Transcript rank is a small tie-breaker.
-	private static let maximumCost = 2.0
-	private static let destinationFileCost = 0.5
-	private static let destinationRankCost = 0.4
-	static let automaticCost = 0.18
-	static let minimumLead = 0.055
-	static let alternativeCost = 0.04
+	private static let maximumCost = SpokenMatchPolicy.maximumCost
+	private static let destinationFileCost = SpokenMatchPolicy.destinationFileCost
+	private static let destinationRankCost = SpokenMatchPolicy.destinationRankCost
+	static let automaticCost = SpokenMatchPolicy.automaticCost
+	static let minimumLead = SpokenMatchPolicy.comparisonLead
+	static let alternativeCost = SpokenMatchPolicy.alternativeCost
 
 	private let pronunciations: [Substring: Substring]
 	private let britishPronunciations: [String: String]
 	private let cardinals: [Int: String]
 	private let digitNames = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
+	private static let fillers: Set<String> = [
+		"ah", "erm", "er", "like", "now", "ok", "okay", "please", "so", "thank", "thanks", "the", "uh", "um", "well"
+	]
+
+	static func configured(
+		localeIdentifier: String = Locale.current.identifier,
+		pronunciation: PronunciationSetting = .automatic
+	) -> SpokenMoveMatcher {
+		let useBritish: Bool
+		switch pronunciation {
+		case .automatic: useBritish = usesBritishPronunciations(for: localeIdentifier)
+		case .american: useBritish = false
+		case .british: useBritish = true
+		}
+		return SpokenMoveMatcher(
+			dictionaryURL: Bundle.main.url(forResource: "cmudict", withExtension: "txt"),
+			localeIdentifier: useBritish ? "en_GB" : "en_US",
+			britishDictionaryURL: useBritish ? Bundle.main.url(forResource: "britfone", withExtension: "csv") : nil
+		)
+	}
 
 	static func usesBritishPronunciations(for localeIdentifier: String) -> Bool {
 		localeIdentifier.replacingOccurrences(of: "_", with: "-")
@@ -134,14 +191,16 @@ struct SpokenMoveMatcher: Sendable {
 		}
 	}
 
-	private func phones(_ words: [String]) -> [Phone]? {
+	private func phones(_ words: [String], ignoreUnknown: Bool = false) -> [Phone]? {
 		var result = [Phone]()
 		for word in words {
+			guard !Self.fillers.contains(word) else { continue }
 			// A file is read as a letter name, including when dictated in isolation.
 			let spelling = word == "a" ? "ay" : word[...]
 			let file = MoveParser.fileWords[word]
 			guard let pronunciation = britishPronunciations[String(spelling)].map({ $0[...] })
 				?? pronunciations[spelling] ?? file.flatMap({ pronunciations[$0[...]] }) else {
+				if ignoreUnknown { continue }
 				return nil
 			}
 			var lastVowel: Int?
@@ -193,8 +252,20 @@ struct SpokenMoveMatcher: Sendable {
 		return variants
 	}
 
-	private func readings(of words: [String]) -> [[Phone]] {
-		wordReadings(of: words).compactMap(phones)
+	private func readings(of words: [String], ignoreUnknown: Bool = false) -> [[Phone]] {
+		wordReadings(of: words).compactMap { phones($0, ignoreUnknown: ignoreUnknown) }
+	}
+
+	/// Recognizes a spoken connector such as "form" for "from" without giving
+	/// unrelated words a free pass into the phrase grammar.
+	func matchesSpelling(
+		_ word: String,
+		_ spelling: String,
+		maximumCost: Double = SpokenMatchPolicy.connectorCost
+	) -> Bool {
+		let heard = readings(of: tokens(word), ignoreUnknown: true)
+		guard let expected = readings(of: tokens(spelling)).first else { return false }
+		return heard.contains { distance($0, expected) <= maximumCost }
 	}
 
 	// Related phonemes cost less to substitute. Each other edit costs one.
@@ -251,11 +322,11 @@ struct SpokenMoveMatcher: Sendable {
 	}
 
 	func closestWord<Value>(to word: String, candidates: [Value], spellings: (Value) -> [String]) -> Value? {
-		closestPhrase(to: word, candidates: candidates, maximumCost: 0.6, spellings: spellings)
+		closestPhrase(to: word, candidates: candidates, maximumCost: SpokenMatchPolicy.wordCost, spellings: spellings)
 	}
 
 	func closestPhrase<Value>(to phrase: String, candidates: [Value], maximumCost: Double, spellings: (Value) -> [String]) -> Value? {
-		let heard = readings(of: tokens(phrase))
+		let heard = readings(of: tokens(phrase), ignoreUnknown: true)
 		guard !heard.isEmpty else { return nil }
 		let ranked = candidates.compactMap { candidate -> (value: Value, cost: Double)? in
 			let cost = spellings(candidate).compactMap { spelling -> Double? in
@@ -266,15 +337,19 @@ struct SpokenMoveMatcher: Sendable {
 		}.sorted { $0.cost < $1.cost }
 		// A short word offers little evidence, so require a close match with a clear lead.
 		guard let best = ranked.first, best.cost <= maximumCost,
-			  ranked.dropFirst().first.map({ $0.cost - best.cost > Self.minimumLead }) ?? true else { return nil }
+			  ranked.dropFirst().first.map({ $0.cost - best.cost > SpokenMatchPolicy.comparisonLead }) ?? true else { return nil }
 		return best.value
 	}
 
 	func scores(for text: String, candidates: [SpokenMoveCandidate]) -> [String: Double] {
 		let words = tokens(text)
 		guard !words.isEmpty, words.count <= 14 else { return [:] }
-		let heard = readings(of: words)
+		let heard = readings(of: words, ignoreUnknown: true)
 		guard !heard.isEmpty else { return [:] }
+		let includeOrigin = words.contains { matchesSpelling($0, "from") }
+		let includePromotion = words.contains {
+			matchesSpelling($0, "promote") || matchesSpelling($0, "promotion")
+		}
 		var phraseCosts = [String: Double]()
 		var destinationReadings = [String: [[Phone]]]()
 		var result = [String: Double]()
@@ -292,8 +367,7 @@ struct SpokenMoveMatcher: Sendable {
 				}
 				destinationReadings[square] = eligible
 			}
-			for phrase in move.phrases(includeOrigin: words.contains("from"),
-									   includePromotion: words.contains { $0.hasPrefix("promot") }) {
+			for phrase in move.phrases(includeOrigin: includeOrigin, includePromotion: includePromotion) {
 				let cost: Double
 				if let cached = phraseCosts[phrase] {
 					cost = cached

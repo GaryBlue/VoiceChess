@@ -7,6 +7,7 @@ protocol AppSettingsProviding: AnyObject {
 	var offlineOnly: Bool { get set }
 	var assistLevel: AssistSetting { get set }
 	var theme: AppTheme { get set }
+	var pronunciation: PronunciationSetting { get set }
 }
 
 extension AppSettings: AppSettingsProviding {}

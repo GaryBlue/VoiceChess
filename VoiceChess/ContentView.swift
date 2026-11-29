@@ -253,7 +253,7 @@ struct ContentView: View {
 
 	private var commandReference: String {
 		if let game = coordinator.voiceGame {
-			return game.instructions + "\n\nUniversal commands: help, repeat, restart, settings."
+			return game.instructions + "\n\nUniversal commands: help, repeat, restart, settings, theme, pronunciation."
 		}
 		return "Say a move such as “pawn to E four”. For promotion, say “promote to queen” (queen is the default).\n\n" +
 			"Commands: help, hint, repeat, undo, settings, restart.\n" +
@@ -294,6 +294,19 @@ struct ContentView: View {
 						.font(.caption)
 						.foregroundStyle(.secondary)
 				}
+				Section("Pronunciation") {
+					Picker("Pronunciation", selection: Binding(
+						get: { coordinator.pronunciation },
+						set: { coordinator.setPronunciation($0) }
+					)) {
+						ForEach(PronunciationSetting.allCases) { setting in
+							Text(setting.title).tag(setting)
+						}
+					}
+					Text(coordinator.pronunciation.explanation)
+						.font(.caption)
+						.foregroundStyle(.secondary)
+				}
 				Section("Appearance") {
 					Picker("Theme", selection: Binding(
 						get: { coordinator.theme },
@@ -308,7 +321,7 @@ struct ContentView: View {
 						.foregroundStyle(.secondary)
 				}
 				Section("Voice controls") {
-					Text("Say ‘assist auto/full/some/none’, ‘theme auto/light/dark’, ‘theme help’, or ‘offline only on/off’. Say ‘back to game’ to return.")
+					Text("Say ‘assist auto/full/some/none’, ‘theme auto/light/dark’, ‘pronunciation automatic/american/british’, ‘pronunciation help’, or ‘offline only on/off’. Say ‘back to game’ to return.")
 					Button("Back to game") { coordinator.closeSettings() }
 				}
 			}

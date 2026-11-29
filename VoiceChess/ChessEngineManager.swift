@@ -923,6 +923,7 @@ extension ChessEngineManager {
 		case play(String)
 		case confirm(uci: String, phrase: String)
 		case chooseOrigin(moves: [String], piece: String)
+		case chooseDestination(moves: [String], piece: String)
 		case illegal(String)
 		case unheard
 	}
@@ -948,7 +949,7 @@ extension ChessEngineManager {
 				}
 			}
 			for (uci, distance) in matches {
-				let cost = distance + Double(index) * SpokenMoveMatcher.alternativeCost
+				let cost = distance + Double(index) * SpokenMatchPolicy.alternativeCost
 				costs[uci] = min(costs[uci] ?? .infinity, cost)
 			}
 		}
@@ -962,14 +963,20 @@ extension ChessEngineManager {
 		let start = Square(String(uci.prefix(2)))
 		guard let piece = board.position.piece(at: start), let san = sanForUCIMove(uci) else { return .unheard }
 		VoiceChessLog.engine.debug("Parsed '\(readings.first ?? "none", privacy: .public)' as '\(san, privacy: .public)' with error \(String(format: "%.03f", best.value), privacy: .public)")
-		let tiedOrigins = ranked.filter {
-			$0.value == best.value && $0.key.dropFirst(2) == uci.dropFirst(2)
+		let samePieceTies = ranked.filter {
+			$0.value == best.value
 				&& board.position.piece(at: Square(String($0.key.prefix(2))))?.kind == piece.kind
 		}
 		let name = String(describing: piece.kind).capitalized
-		if tiedOrigins.count > 1 { return .chooseOrigin(moves: tiedOrigins.map(\.key), piece: name) }
-		if best.value <= SpokenMoveMatcher.automaticCost,
-		   ranked.dropFirst().first.map({ $0.value - best.value > SpokenMoveMatcher.minimumLead }) ?? true {
+		if samePieceTies.count > 1 {
+			let destinations = Set(samePieceTies.map { String($0.key.dropFirst(2)) })
+			if destinations.count == 1 {
+				return .chooseOrigin(moves: samePieceTies.map(\.key), piece: name)
+			}
+			return .chooseDestination(moves: samePieceTies.map(\.key), piece: name)
+		}
+		if best.value <= SpokenMatchPolicy.automaticCost,
+		   ranked.dropFirst().first.map({ $0.value - best.value > SpokenMatchPolicy.decisionLead }) ?? true {
 			return .play(san)
 		}
 		return .confirm(uci: uci, phrase: spokenRepresentation(for: san))

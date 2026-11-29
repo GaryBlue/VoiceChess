@@ -71,6 +71,7 @@ Release checklist: first-run permissions, offline-only speech on/off, OS speech-
   - `GameCoordinator.swift` owns the interaction state and wires speech recognition, synthesis, engines, and game sessions together. Its dependencies are injected through `CoordinatorServices.swift`; `GameStateMachine.swift` records and validates explicit state transitions, and `VoiceCommandClassifier.swift` holds pure command phrase predicates.
   - `VoiceGame.swift` is the enum that dispatches to the non-chess games; `ChessEngineManager.swift` handles chess rules, move parsing, and analysis.
   - `SpeechRecognizerManager.swift` prefers `SpeechTranscriber` and falls back to `SFSpeechRecognizer`. Offline-only recognition is enforced through `AppSettings`.
+  - `SpokenMoveMatcher.swift` converts transcripts to phonemes, tolerates ASR errors with weighted edit distance, and shares its thresholds through `SpokenMatchPolicy`. Pronunciation can follow the system locale or be pinned to American or British English from Settings.
   - `VoiceSynthesizer.swift`, `AudioSessionManager.swift`, and the bundled `.aiff` assets provide speech, earcons, and audio-session coordination.
   - `ChessEngineManager`, `StockfishEngineManager`, and `MaiaCoreMLEngineManager` implement difficulty tiers; `PuzzleLibrary.swift` and `GameSessionStore.swift` provide puzzles and checkpointing.
   - `ContentView.swift` presents a single voice-first status card with secondary microphone, transcript, history, and command cards. `VoiceStatusPresentation.swift` maps coordinator state to consistent visual tones and copy.
@@ -87,6 +88,7 @@ Release checklist: first-run permissions, offline-only speech on/off, OS speech-
 | Maia Core ML model | `VoiceChess/Resources/Maia3-5M.mlpackage` | Model package | Maia analysis | Bundled |
 | Crossword lexicon | `VoiceChess/Resources/crossword-lexicon-v1.tsv` | ~2.2 MB | Crossword rules/opponent | Bundled |
 | CMUdict | `VoiceChess/Resources/cmudict.txt` | ~3.5 MB | Spoken move matching | Bundled |
+| Britfone | `VoiceChess/Resources/britfone.csv` | ~423 KB | Optional British pronunciation matching | Bundled |
 | Mate puzzles | `VoiceChess/Resources/mate_puzzles.json` | ~247 KB | Puzzle mode | Bundled |
 
 On-demand resource delivery is **not implemented**. If it is added, document the resource tags, trigger points, offline/failure UX, storage impact, and release verification. These app resources are separate from speech-language assets downloaded by the OS for `SpeechTranscriber`/`SFSpeechRecognizer`.

@@ -42,6 +42,16 @@ final class GameCoordinatorBehaviorTests: XCTestCase {
 		check(audio.spoken.last?.localizedCaseInsensitiveContains("theme is dark") == true)
 	}
 
+	func testPronunciationChangesArePersistedAndAnnounced() {
+		let (coordinator, _, audio, _, settings) = makeCoordinator()
+
+		coordinator.setPronunciation(.british)
+
+		check(settings.pronunciation == .british)
+		check(coordinator.pronunciation == .british)
+		check(audio.spoken.last?.localizedCaseInsensitiveContains("pronunciation is british english") == true)
+	}
+
 	func testStopForBackgroundStopsServicesAndResetsListeningState() {
 		let (coordinator, speech, audio, _, _) = makeCoordinator()
 		coordinator.currentState = .listening

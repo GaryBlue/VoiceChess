@@ -68,7 +68,7 @@ enum SpokenReadoutCommand: Equatable {
 		let phonetic = stride(from: min(3, words.count - 1), through: 1, by: -1).filter { length in
 			guard !exact.contains(length) else { return false }
 			let phrase = words.prefix(length).joined(separator: " ")
-			return matcher.closestPhrase(to: phrase, candidates: candidates, maximumCost: 0.22) {
+			return matcher.closestPhrase(to: phrase, candidates: candidates, maximumCost: SpokenMatchPolicy.commandPrefixCost) {
 				[$0.joined(separator: " ")]
 			} != nil
 		}
@@ -103,7 +103,7 @@ enum SpokenReadoutCommand: Equatable {
 		}
 
 		let isRank = first == "rank"
-			|| matcher?.closestPhrase(to: String(first), candidates: ["rank"], maximumCost: 0.30) { [$0] } != nil
+			|| matcher?.closestPhrase(to: String(first), candidates: ["rank"], maximumCost: SpokenMatchPolicy.commandTargetCost) { [$0] } != nil
 		if isRank {
 			var number = words.dropFirst()
 			if number.first == "number" { number = number.dropFirst() }
@@ -112,7 +112,7 @@ enum SpokenReadoutCommand: Equatable {
 			return .rank(rank)
 		}
 
-		if let name = matcher?.closestPhrase(to: phrase, candidates: names, maximumCost: 0.30, spellings: { $0.spellings }) {
+		if let name = matcher?.closestPhrase(to: phrase, candidates: names, maximumCost: SpokenMatchPolicy.commandTargetCost, spellings: { $0.spellings }) {
 			return name.command
 		}
 		guard words.count == 2, let last = words.last,
@@ -142,7 +142,7 @@ enum SpokenReadoutCommand: Equatable {
 		guard let matcher else { return nil }
 		let homophones: [Substring: Int] = ["won": 1, "to": 2, "too": 2, "for": 4, "ate": 8]
 		if let rank = homophones[word] { return rank }
-		return matcher.closestPhrase(to: String(word), candidates: Array(rankNames.indices), maximumCost: 0.30) {
+		return matcher.closestPhrase(to: String(word), candidates: Array(rankNames.indices), maximumCost: SpokenMatchPolicy.commandTargetCost) {
 			[rankNames[$0]]
 		}
 	}

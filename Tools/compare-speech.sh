@@ -63,7 +63,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
-cp "$repo/VoiceChess/Resources/cmudict.txt" "$repo/Tests/Fixtures/britfone.csv" "$app/Contents/Resources/"
+cp "$repo/VoiceChess/Resources/cmudict.txt" "$repo/VoiceChess/Resources/britfone.csv" "$app/Contents/Resources/"
 
 target="$(uname -m)-apple-macos27.0"
 module_cache="$build/modules"

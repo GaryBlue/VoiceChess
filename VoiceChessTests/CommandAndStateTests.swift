@@ -23,6 +23,15 @@ final class CommandAndStateTests: XCTestCase {
 		check(VoiceCommandClassifier.theme("theme help") == nil)
 	}
 
+	func testPronunciationCommands() {
+		check(VoiceCommandClassifier.pronunciation("pronunciation automatic") == .automatic)
+		check(VoiceCommandClassifier.pronunciation("pronounce american") == .american)
+		check(VoiceCommandClassifier.pronunciation("british pronunciation") == .british)
+		check(VoiceCommandClassifier.isPronunciationHelpCommand("pronunciation help"))
+		check(VoiceCommandClassifier.pronunciation("pronunciation help") == nil)
+		check(VoiceCommandClassifier.pronunciation("auto") == nil)
+	}
+
 	func testHesitationMarkerAndLengthLimits() {
 		check(VoiceCommandClassifier.withoutHesitationMarker("#hm pawn to E4") == "pawn to E4")
 		check(!VoiceCommandClassifier.isOverlongUtterance("pawn to E four", isCrossword: false))

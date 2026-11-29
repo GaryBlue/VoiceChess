@@ -129,6 +129,7 @@ final class GameCoordinator: ObservableObject {
 	@Published private(set) var offlineOnly: Bool
 	@Published private(set) var assistLevel: AssistSetting
 	@Published private(set) var theme: AppTheme
+	@Published private(set) var pronunciation: PronunciationSetting
 	var effectiveAssistance: AssistanceLevel { assistLevel.resolved(for: selectedDifficulty) }
 
 	func setAssistLevel(_ level: AssistSetting) {
@@ -146,6 +147,14 @@ final class GameCoordinator: ObservableObject {
 		settings.theme = theme
 		self.theme = theme
 		speakSettings(detail: theme.explanation)
+	}
+
+	func setPronunciation(_ setting: PronunciationSetting) {
+		stopForBackground()
+		settings.pronunciation = setting
+		pronunciation = setting
+		matcher = .configured(pronunciation: setting)
+		speakSettings(detail: setting.explanation)
 	}
 
 	private var stateBeforeSettings: GameState?
@@ -194,13 +203,14 @@ final class GameCoordinator: ObservableObject {
 	}
 
 	private func speakSettings(detail: String? = nil) {
-		let message = "Settings. Offline-only speech recognition is \(offlineOnly ? "on" : "off"). Assist level is \(assistLevel.title). Theme is \(theme.title). Say assist auto, assist full, assist some, assist none, assist help, theme auto, theme light, theme dark, theme help, offline only on, offline only off, or back to game. \(detail ?? "")"
+		let message = "Settings. Offline-only speech recognition is \(offlineOnly ? "on" : "off"). Assist level is \(assistLevel.title). Theme is \(theme.title). Pronunciation is \(pronunciation.title). Say assist auto, assist full, assist some, assist none, assist help, theme auto, theme light, theme dark, theme help, pronunciation automatic, pronunciation american, pronunciation british, pronunciation help, offline only on, offline only off, or back to game. \(detail ?? "")"
 		currentState = .speakingResponse(message)
 		synthesizer.speak(message)
 	}
 
 	private func isSettingsCommand(_ text: String) -> Bool {
-		["settings", "open settings", "show settings", "theme", "appearance", "theme settings", "display settings"]
+		["settings", "open settings", "show settings", "theme", "appearance", "theme settings", "display settings",
+		 "pronunciation", "pronunciation settings", "accent", "accent settings"]
 			.contains(normalizedCommand(text))
 	}
 
@@ -214,6 +224,11 @@ final class GameCoordinator: ObservableObject {
 			return
 		}
 		if let theme = VoiceCommandClassifier.theme(text) { setTheme(theme); return }
+		if VoiceCommandClassifier.isPronunciationHelpCommand(text) {
+			speakSettings(detail: PronunciationSetting.allCases.map { "\($0.title). \($0.explanation)" }.joined(separator: " "))
+			return
+		}
+		if let pronunciation = VoiceCommandClassifier.pronunciation(text) { setPronunciation(pronunciation); return }
 		if ["assist help", "assistance help", "help"].contains(phrase) {
 			speakSettings(detail: AssistSetting.allCases.map { "\($0.title). \($0.explanation)" }.joined(separator: " "))
 			return
@@ -258,6 +273,7 @@ final class GameCoordinator: ObservableObject {
 	private enum MoveQuestion {
 		case confirm(String)
 		case origin([String])
+		case destination([String])
 	}
 	private static let affirmativeMoveReplies: Set<String> = ["yes", "yeah", "yep", "correct"]
 	private static let negativeMoveReplies: Set<String> = ["no", "nope", "cancel"]
@@ -270,7 +286,12 @@ final class GameCoordinator: ObservableObject {
 		["settings", "open settings"] + gameContextualStrings
 	}
 	private var gameContextualStrings: [String] {
-		if settingsPresented { return ["assist auto", "assist full", "assist some", "assist none", "assist help", "offline only on", "offline only off", "back to game", "close settings", "repeat", "done"] }
+		if settingsPresented {
+			return ["assist auto", "assist full", "assist some", "assist none", "assist help",
+					"theme auto", "theme light", "theme dark", "theme help",
+					"pronunciation automatic", "pronunciation american", "pronunciation british", "pronunciation help",
+					"offline only on", "offline only off", "back to game", "close settings", "repeat", "done"]
+		}
 		if case .restart = pendingSessionConfirmation { return RestartChoice.allCases.flatMap(\.phrases) }
 		if let voiceGame { return ["restart"] + voiceGame.contextualStrings }
 		if moveQuestion != nil {
@@ -355,21 +376,25 @@ final class GameCoordinator: ObservableObject {
 	let engine = ChessEngineManager()
 	private let stockfish = StockfishEngineManager()
 	private let maia = MaiaCoreMLEngineManager()
+	private var matcher: SpokenMoveMatcher
 
 	init(
 		speechManager: any SpeechServicing = SpeechRecognizerManager(),
 		synthesizer: any AudioOutputServicing = VoiceSynthesizer(),
 		sessionStore: any GameSessionStoring = GameSessionStore.shared,
-		settings: any AppSettingsProviding = AppSettings.shared
+		settings: any AppSettingsProviding = AppSettings.shared,
+		matcher: SpokenMoveMatcher? = nil
 	) {
 		self.speechManager = speechManager
 		self.synthesizer = synthesizer
 		self.sessionStore = sessionStore
 		self.settings = settings
+		self.matcher = matcher ?? .configured(pronunciation: settings.pronunciation)
 		self.completedPuzzleIDs = sessionStore.completedPuzzleIDs
 		self.offlineOnly = settings.offlineOnly
 		self.assistLevel = settings.assistLevel
 		self.theme = settings.theme
+		self.pronunciation = settings.pronunciation
 		self.synthesizer.onSpeechFinished = { [weak self] in
 			self?.handleSpeechFinished()
 		}
@@ -972,10 +997,11 @@ final class GameCoordinator: ObservableObject {
 		if pendingSessionConfirmation != nil {
 			return ["yes", "yeah", "yep", "no", "nope", "cancel"].contains(normalizedCommand(text))
 		}
-		if moveQuestion != nil, isMoveQuestionReply(text) { return true }
+		if isMoveQuestionAnswer(text) { return true }
 		if isExactVoiceCommand(preferredCommandTranscript(text)) { return true }
 		if let voiceGame {
-			return isHelpCommand(text) || isNewGameCommand(text) || isRepeatCommand(text) || voiceGame.accepts(text)
+			return isHelpCommand(text) || isNewGameCommand(text) || isRepeatCommand(text)
+				|| voiceGame.accepts(text, matcher: matcher)
 		}
 		if isActionableVoiceCommand(text) { return true }
 		guard gameStarted, !puzzleSelectionPending, !boardReadActive else { return false }
@@ -986,7 +1012,7 @@ final class GameCoordinator: ObservableObject {
 	private func preferredCommandTranscript(_ text: String) -> String {
 		guard !isOverlongUtterance(text), !isExactVoiceCommand(text) else { return text }
 		if let voiceGame {
-			if voiceGame.accepts(text) { return text }
+			if voiceGame.accepts(text, matcher: matcher) { return text }
 		} else if gameStarted, MoveParser.completeLegacySAN(text) != nil {
 			return text
 		}
@@ -999,12 +1025,33 @@ final class GameCoordinator: ObservableObject {
 		return Self.affirmativeMoveReplies.contains(reply) || Self.negativeMoveReplies.contains(reply)
 	}
 
+	private func isMoveQuestionAnswer(_ text: String) -> Bool {
+		guard let pending = moveQuestion else { return false }
+		if isMoveQuestionReply(text) { return true }
+		guard let square = moveQuestionSquare(text) else { return false }
+		switch pending.question {
+		case .confirm:
+			return false
+		case .origin(let moves):
+			return moves.contains { String($0.prefix(2)) == square }
+		case .destination(let moves):
+			return moves.contains { String($0.dropFirst(2).prefix(2)) == square }
+		}
+	}
+
+	private func moveQuestionSquare(_ text: String) -> String? {
+		guard let san = MoveParser.completeLegacySAN(normalizedCommand(text)) else { return nil }
+		if san.count == 2 { return san }
+		if san.count == 3, "KQRBN".contains(san.first!) { return String(san.dropFirst()) }
+		return nil
+	}
+
 	private func isExactVoiceCommand(_ text: String) -> Bool {
 		if isSettingsCommand(text) { return true }
 		if isHelpCommand(text) || isNewGameCommand(text) { return true }
 		guard gameStarted, voiceGame == nil else { return isRepeatCommand(text) }
 		if isCancelPuzzleCommand(text) || isPuzzleStartCommand(text)
-			|| SpokenReadoutCommand.match([text], exactOnly: true) != nil
+			|| SpokenReadoutCommand.match([text], matcher: matcher, exactOnly: true) != nil
 			|| revertMoveArgument(text).map({ !$0.isEmpty }) == true { return true }
 		if boardReadActive {
 			return ["continue", "next", "okay", "ok", "previous", "back", "repeat", "repeat that", "say again",
@@ -1021,7 +1068,7 @@ final class GameCoordinator: ObservableObject {
 		let words = Set(phrase.split(separator: " ").map(String.init))
 		if !gameStarted { return isSetupChoice(from: words, phrase: phrase) }
 		if isCancelPuzzleCommand(text) || isPuzzleStartCommand(text) || isHintCommand(text) || isUndoCommand(text)
-			|| SpokenReadoutCommand.match([text] + alternativeTranscripts) != nil
+			|| SpokenReadoutCommand.match([text] + alternativeTranscripts, matcher: matcher) != nil
 			|| revertMoveArgument(text).map({ !$0.isEmpty }) == true {
 			return true
 		}
@@ -1090,6 +1137,11 @@ final class GameCoordinator: ObservableObject {
 			return
 		}
 		if let theme = VoiceCommandClassifier.theme(rawText) { setTheme(theme); return }
+		if VoiceCommandClassifier.isPronunciationHelpCommand(rawText) {
+			speakSettings(detail: PronunciationSetting.allCases.map { "\($0.title). \($0.explanation)" }.joined(separator: " "))
+			return
+		}
+		if let pronunciation = VoiceCommandClassifier.pronunciation(rawText) { setPronunciation(pronunciation); return }
 		if isSettingsCommand(rawText) { openSettings(); return }
 		if let confirmation = pendingSessionConfirmation {
 			handleSessionConfirmation(confirmation, reply: rawText)
@@ -1111,13 +1163,16 @@ final class GameCoordinator: ObservableObject {
 				startPlayerTurn()
 				return
 			}
-			let selected: String?
+			var selected: String?
 			switch pendingQuestion.question {
 			case .confirm(let uci):
 				selected = Self.affirmativeMoveReplies.contains(reply) ? uci : nil
 			case .origin(let moves):
-				let square = MoveParser.completeLegacySAN(reply)
+				guard let square = moveQuestionSquare(reply) else { break }
 				selected = moves.first { String($0.prefix(2)) == square }
+			case .destination(let moves):
+				guard let square = moveQuestionSquare(reply) else { break }
+				selected = moves.first { String($0.dropFirst(2).prefix(2)) == square }
 			}
 			if let selected, let san = engine.sanForUCIMove(selected) {
 				moveQuestion = nil
@@ -1151,7 +1206,7 @@ final class GameCoordinator: ObservableObject {
 				respondToCrossword(rawText, game: crossword)
 				return
 			}
-			let response = game.respond(to: [rawText] + alternativeTranscripts, history: moveHistory)
+			let response = game.respond(to: [rawText] + alternativeTranscripts, history: moveHistory, matcher: matcher)
 			voiceGame = game
 			moveHistory.append(contentsOf: response.history)
 			if let playerMove = response.checkersMoves.first {
@@ -1176,7 +1231,7 @@ final class GameCoordinator: ObservableObject {
 		}
 		let hasExactCommand = isExactVoiceCommand(rawText)
 		let readoutTranscripts = hasExactCommand ? [rawText] : [rawText] + alternativeTranscripts
-		if let command = SpokenReadoutCommand.match(readoutTranscripts, allowIncomplete: true, exactOnly: hasExactCommand) {
+		if let command = SpokenReadoutCommand.match(readoutTranscripts, matcher: matcher, allowIncomplete: true, exactOnly: hasExactCommand) {
 			if command == .invalidRank || command == .invalidPieces { moveQuestion = pendingQuestion }
 			handleReadoutCommand(command)
 			return
@@ -1226,11 +1281,11 @@ final class GameCoordinator: ObservableObject {
 				return
 			}
 		}
-		let match = engine.matchSpokenMove([rawText] + alternativeTranscripts)
+		let match = engine.matchSpokenMove([rawText] + alternativeTranscripts, matcher: matcher)
 		if let pendingQuestion {
 			moveQuestion = pendingQuestion
 			switch match {
-			case .confirm, .chooseOrigin, .unheard:
+			case .confirm, .chooseOrigin, .chooseDestination, .unheard:
 				startPlayerTurn()
 				return
 			case .play, .illegal:
@@ -1244,6 +1299,8 @@ final class GameCoordinator: ObservableObject {
 			askMoveQuestion(.confirm(uci), "Was that \(phrase.prefix(1).lowercased())\(phrase.dropFirst())?")
 		case .chooseOrigin(let moves, let piece):
 			askMoveQuestion(.origin(moves), "Which \(piece.lowercased())?")
+		case .chooseDestination(let moves, _):
+			askMoveQuestion(.destination(moves), "Which square?")
 		case .illegal(let san):
 			rejectSpokenMove(san, rawText: rawText)
 		case .unheard:

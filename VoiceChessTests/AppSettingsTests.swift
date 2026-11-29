@@ -35,6 +35,14 @@ final class AppSettingsTests: XCTestCase {
 		defaults.set("invalid", forKey: "settings.theme")
 		check(settings.theme == .auto)
 
+		check(settings.pronunciation == .automatic)
+		for setting in PronunciationSetting.allCases {
+			settings.pronunciation = setting
+			check(AppSettings(defaults: UserDefaults(suiteName: suite)!).pronunciation == setting)
+		}
+		defaults.set("invalid", forKey: "settings.pronunciation")
+		check(settings.pronunciation == .automatic)
+
 		for offline in [true, false] {
 			for supported in [true, false] {
 				check(AppSettings.allowsLegacyRecognition(offlineOnly: offline, supportsOnDevice: supported)
@@ -44,6 +52,6 @@ final class AppSettingsTests: XCTestCase {
 			SpeechRecognizerManager.configure(request, contextualStrings: [], offlineOnly: offline)
 			check(request.requiresOnDeviceRecognition == offline)
 		}
-		print("Passed offline default, assist/theme persistence, fallback eligibility, and request policy checks.")
+		print("Passed offline default, assist/theme/pronunciation persistence, fallback eligibility, and request policy checks.")
 	}
 }
