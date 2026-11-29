@@ -10,8 +10,25 @@ struct ContentView: View {
 	@Environment(\.scenePhase) private var scenePhase
 	@StateObject private var coordinator = GameCoordinator()
 
-	private var title: String {
-		coordinator.voiceGame?.choice.rawValue ?? "Voice Chess"
+	private var gameType: String {
+		coordinator.voiceGame?.choice.rawValue ?? "Chess"
+	}
+
+	private var titleView: some View {
+		HStack(alignment: .firstTextBaseline, spacing: 6) {
+			Text("Voice Chess")
+				.font(.headline.weight(.semibold))
+			Text("·")
+				.font(.headline)
+				.foregroundStyle(.tertiary)
+			Text(gameType)
+				.font(.subheadline)
+				.foregroundStyle(.secondary)
+		}
+		.lineLimit(1)
+		.minimumScaleFactor(0.85)
+		.accessibilityElement(children: .combine)
+		.accessibilityLabel("Voice Chess, \(gameType)")
 	}
 
 	private var isListening: Bool {
@@ -49,14 +66,20 @@ struct ContentView: View {
 				.frame(maxWidth: .infinity, alignment: .top)
 			}
 			.background(VoiceBackground())
+#if os(iOS)
+			.navigationTitle("")
+			.navigationBarTitleDisplayMode(.inline)
+#endif
 			.toolbar {
-				ToolbarItem(placement: .principal) {
-					Text(title)
-						.font(.headline.weight(.semibold))
-						.lineLimit(1)
-						.minimumScaleFactor(0.85)
-						.accessibilityAddTraits(.isHeader)
+#if os(macOS)
+				ToolbarItem(placement: .navigation) {
+					titleView
 				}
+#else
+				ToolbarItem(placement: .topBarLeading) {
+					titleView
+				}
+#endif
 				ToolbarItem(placement: .primaryAction) {
 					Button {
 						coordinator.openSettings()
