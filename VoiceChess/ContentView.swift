@@ -1,5 +1,11 @@
 import SwiftUI
 
+private enum VoiceCardLayout {
+	static let statusHeight: CGFloat = 150
+	static let microphoneHeight: CGFloat = 104
+	static let transcriptHeight: CGFloat = 112
+}
+
 struct ContentView: View {
 	@Environment(\.scenePhase) private var scenePhase
 	@StateObject private var coordinator = GameCoordinator()
@@ -118,14 +124,14 @@ struct ContentView: View {
 			ProgressView(value: isListening ? coordinator.inputLevel : 0)
 				.progressViewStyle(MicrophoneLevelStyle())
 				.accessibilityHidden(true)
-			if let backend = coordinator.recognitionBackendName {
-				Text(backend)
-					.font(.caption2)
-					.foregroundStyle(.secondary)
-			}
+			Text(coordinator.recognitionBackendName ?? "Speech backend unavailable")
+				.font(.caption2)
+				.foregroundStyle(.secondary)
+				.lineLimit(1)
 		}
 		.padding(16)
-		.frame(maxWidth: .infinity, alignment: .leading)
+		.frame(height: VoiceCardLayout.microphoneHeight, alignment: .top)
+		.frame(maxWidth: .infinity)
 		.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
 		.opacity(isListening ? 1 : 0.75)
 		.accessibilityElement(children: .ignore)
@@ -145,11 +151,12 @@ struct ContentView: View {
 			Text(coordinator.transcript.isEmpty ? "Nothing yet — speak naturally." : coordinator.transcript)
 				.font(.body)
 				.foregroundStyle(coordinator.transcript.isEmpty ? Color.secondary : Color.primary)
-				.fixedSize(horizontal: false, vertical: true)
-				.frame(maxWidth: .infinity, alignment: .leading)
+				.lineLimit(3)
+				.frame(maxWidth: .infinity, minHeight: 54, alignment: .topLeading)
 		}
 		.padding(16)
-		.frame(maxWidth: .infinity, alignment: .leading)
+		.frame(height: VoiceCardLayout.transcriptHeight, alignment: .top)
+		.frame(maxWidth: .infinity)
 		.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
 		.accessibilityElement(children: .combine)
 		.accessibilityLabel(coordinator.transcript.isEmpty ? "Nothing heard yet" : "Heard \(coordinator.transcript)")
@@ -341,30 +348,35 @@ struct StatusCard: View {
 	}
 
 	var body: some View {
-		VStack(spacing: 14) {
+		HStack(alignment: .top, spacing: 14) {
 			ZStack {
 				Circle()
 					.fill(presentation.tone.color.opacity(0.12))
 				Circle()
 					.stroke(presentation.tone.color.opacity(0.35), lineWidth: 1.5)
 				Image(systemName: presentation.symbol)
-					.font(.system(size: 30, weight: .semibold))
+					.font(.system(size: 21, weight: .semibold))
 					.foregroundStyle(presentation.tone.color)
 			}
-			.frame(width: 72, height: 72)
+			.frame(width: 44, height: 44)
 			.accessibilityHidden(true)
 
-			VStack(spacing: 6) {
+			VStack(alignment: .leading, spacing: 4) {
 				Text(presentation.title)
-					.font(.title2.weight(.semibold))
+					.font(.headline)
+					.lineLimit(1)
 				Text(presentation.detail)
-					.font(.body)
+					.font(.subheadline)
 					.foregroundStyle(.secondary)
-					.fixedSize(horizontal: false, vertical: true)
+					.lineLimit(5)
+					.minimumScaleFactor(0.92)
+					.frame(maxWidth: .infinity, minHeight: 88, alignment: .topLeading)
 			}
-			.multilineTextAlignment(.center)
+			.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+			.multilineTextAlignment(.leading)
 		}
-		.padding(24)
+		.padding(18)
+		.frame(height: VoiceCardLayout.statusHeight, alignment: .top)
 		.frame(maxWidth: .infinity)
 		.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24))
 		.overlay {
