@@ -14,7 +14,7 @@ import subprocess
 import sys
 
 wordnik, esdb = map(pathlib.Path, sys.argv[1:])
-resources = pathlib.Path(__file__).resolve().parents[1] / 'VoiceChess/Resources'
+resources = pathlib.Path(__file__).resolve().parents[1] / 'VoiceBoard/Resources'
 expected = 'bfd1b4eb4ade1ba81e84c7e24248b9a1aecec9d9baa427453b367a83e30e0451'
 if hashlib.sha256(wordnik.read_bytes()).hexdigest() != expected:
     raise SystemExit('Wordnik source differs from the pinned revision; review and version the lexicon before updating.')

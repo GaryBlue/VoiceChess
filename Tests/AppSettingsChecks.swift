@@ -4,7 +4,7 @@ import Speech
 @main
 struct AppSettingsChecks {
 	static func main() {
-		let suite = "VoiceChess.SettingsChecks.\(UUID().uuidString)"
+		let suite = "VoiceBoard.SettingsChecks.\(UUID().uuidString)"
 		let defaults = UserDefaults(suiteName: suite)!
 		defer { defaults.removePersistentDomain(forName: suite) }
 		let settings = AppSettings(defaults: defaults)

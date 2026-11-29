@@ -19,8 +19,8 @@ jobs:
       - name: Build and run unit tests (macOS)
         run: |
           xcodebuild test \
-            -project VoiceChess.xcodeproj \
-            -scheme MyApp \
+            -project VoiceBoard.xcodeproj \
+            -scheme VoiceBoard \
             -configuration Debug \
             -destination 'platform=macOS' \
             -derivedDataPath .build/derived-data \
@@ -31,10 +31,10 @@ jobs:
           bash Tools/check-crossword.sh
           check_dir="$(mktemp -d "${TMPDIR:-/tmp}/voicechess-ci.XXXXXX")"
           swiftc -module-cache-path "$check_dir/modules" \
-            VoiceChess/CheckersGame.swift VoiceChess/HangmanGame.swift VoiceChess/VoiceGameDifficulty.swift \
+            VoiceBoard/CheckersGame.swift VoiceBoard/HangmanGame.swift VoiceBoard/VoiceGameDifficulty.swift \
             Tests/AdditionalGameChecks.swift -o "$check_dir/additional"
           "$check_dir/additional"
           swiftc -module-cache-path "$check_dir/modules" \
-            VoiceChess/MoveParser.swift VoiceChess/SpokenMoveMatcher.swift \
+            VoiceBoard/MoveParser.swift VoiceBoard/SpokenMoveMatcher.swift \
             Tests/SpokenMoveMatcherChecks.swift -o "$check_dir/spoken"
           "$check_dir/spoken"

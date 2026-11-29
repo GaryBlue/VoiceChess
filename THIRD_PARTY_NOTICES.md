@@ -10,7 +10,7 @@ VoiceBoard includes a Core ML conversion of the Maia3-5M human move prediction m
 
 Spoken move matching uses the CMU Pronouncing Dictionary, revision `74790861f652b15e4ac49015a90074ad62a27690`. The dictionary and its license are bundled in the app under `Resources`. [CMUdict](https://github.com/cmusphinx/cmudict)
 
-British pronunciation matching uses [Britfone 3.0.1](https://github.com/JoseLlarena/Britfone/tree/1062be14adc96c358f2087ac5449d72130c7a6f4), a Standard Southern British pronunciation dictionary by Jose Llarena. Its MIT license is included in `VoiceChess/Resources/Britfone-LICENSE.txt`, and the dictionary is bundled in the app under `Resources`.
+British pronunciation matching uses [Britfone 3.0.1](https://github.com/JoseLlarena/Britfone/tree/1062be14adc96c358f2087ac5449d72130c7a6f4), a Standard Southern British pronunciation dictionary by Jose Llarena. Its MIT license is included in `VoiceBoard/Resources/Britfone-LICENSE.txt`, and the dictionary is bundled in the app under `Resources`.
 
 Hangman's bundled dictionary is derived from the English word list in [python-mnemonic v0.21](https://github.com/trezor/python-mnemonic/blob/v0.21/src/mnemonic/wordlist/english.txt). It was filtered to familiar, family-friendly words of five to eight letters. The upstream MIT license is bundled as `Resources/HangmanWords-LICENSE.txt`.
 

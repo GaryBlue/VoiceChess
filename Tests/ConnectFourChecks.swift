@@ -1,5 +1,5 @@
 // With ChessKit built in /tmp, run from the repository root:
-// swiftc -module-cache-path /tmp/connect-four-module-cache -I /tmp -L /tmp -lChessKit VoiceChess/{ConnectFourGame,CrosswordGame,CrosswordRules,CrosswordLexicon,CrosswordOpponent,CrosswordSpeech,VoiceGameDifficulty,VoiceGame,CheckersGame,HangmanGame,MoveParser,SpokenMoveMatcher,SpokenReadoutCommand}.swift Tests/ConnectFourChecks.swift -o /tmp/check-connect-four
+// swiftc -module-cache-path /tmp/connect-four-module-cache -I /tmp -L /tmp -lChessKit VoiceBoard/{ConnectFourGame,CrosswordGame,CrosswordRules,CrosswordLexicon,CrosswordOpponent,CrosswordSpeech,VoiceGameDifficulty,VoiceGame,CheckersGame,HangmanGame,MoveParser,SpokenMoveMatcher,SpokenReadoutCommand}.swift Tests/ConnectFourChecks.swift -o /tmp/check-connect-four
 import Foundation
 
 @main

@@ -12,7 +12,7 @@ On macOS 27 or later with Xcode, record separate clips of chess moves and list t
 
 Paths can be absolute or relative to the manifest. Each expected move is in UCI notation, with a source and destination. Add a `fen` field for a position other than the initial board.
 
-From the VoiceChess repository root, run the comparison in Terminal. macOS may ask for Speech Recognition permission, and SpeechTranscriber can download its language assets on the first run.
+From the VoiceBoard repository root, run the comparison in Terminal. macOS may ask for Speech Recognition permission, and SpeechTranscriber can download its language assets on the first run.
 
 ```sh
 bash Tools/compare-speech.sh /path/to/manifest.json /path/to/report.json

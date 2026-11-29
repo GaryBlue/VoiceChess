@@ -11,7 +11,7 @@ if [[ "$1" == --validate && $# -ne 2 ]] || [[ "$1" != --validate && $# -gt 2 ]];
 fi
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-lockfile="$repo/VoiceChess.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+lockfile="$repo/VoiceBoard.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
 index=0
 while identity="$(/usr/bin/plutil -extract "pins.$index.identity" raw "$lockfile" 2>/dev/null)"; do
     if [[ "$identity" == chesskit-swift ]]; then
@@ -27,7 +27,7 @@ fi
 
 checkout="${CHESSKIT_CHECKOUT:-}"
 if [[ -z "$checkout" ]]; then
-    for candidate in "$HOME/Library/Developer/Xcode/DerivedData"/VoiceChess-*/SourcePackages/checkouts/chesskit-swift; do
+    for candidate in "$HOME/Library/Developer/Xcode/DerivedData"/VoiceBoard-*/SourcePackages/checkouts/chesskit-swift; do
         if [[ -d "$candidate" && "$(git -C "$candidate" rev-parse HEAD)" == "$revision" ]]; then
             checkout="$candidate"
             break
@@ -35,13 +35,13 @@ if [[ -z "$checkout" ]]; then
     done
 fi
 if [[ ! -d "$checkout/Sources/ChessKit" || "$(git -C "$checkout" rev-parse HEAD)" != "$revision" ]]; then
-    echo "Resolve VoiceChess's packages in Xcode or set CHESSKIT_CHECKOUT to the pinned ChessKit checkout ($revision)." >&2
+    echo "Resolve VoiceBoard's packages in Xcode or set CHESSKIT_CHECKOUT to the pinned ChessKit checkout ($revision)." >&2
     exit 1
 fi
 
 build="$(mktemp -d "${TMPDIR:-/tmp}/voicechess-speech.XXXXXX")"
 trap 'rm -rf "$build"' EXIT
-app="$build/VoiceChessSpeechComparison.app"
+app="$build/VoiceBoardSpeechComparison.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -49,21 +49,21 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <plist version="1.0">
 <dict>
     <key>CFBundleExecutable</key>
-    <string>VoiceChessSpeechComparison</string>
+    <string>VoiceBoardSpeechComparison</string>
     <key>CFBundleIdentifier</key>
     <string>local.voicechess.speech-comparison</string>
     <key>CFBundleName</key>
-    <string>VoiceChess Speech Comparison</string>
+    <string>VoiceBoard Speech Comparison</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>LSUIElement</key>
     <true/>
     <key>NSSpeechRecognitionUsageDescription</key>
-    <string>VoiceChess compares speech recognition on the selected recordings.</string>
+    <string>VoiceBoard compares speech recognition on the selected recordings.</string>
 </dict>
 </plist>
 PLIST
-cp "$repo/VoiceChess/Resources/cmudict.txt" "$repo/VoiceChess/Resources/britfone.csv" "$app/Contents/Resources/"
+cp "$repo/VoiceBoard/Resources/cmudict.txt" "$repo/VoiceBoard/Resources/britfone.csv" "$app/Contents/Resources/"
 
 target="$(uname -m)-apple-macos27.0"
 module_cache="$build/modules"
@@ -74,12 +74,12 @@ xcrun --sdk macosx swiftc -target "$target" -module-cache-path "$module_cache" \
     -emit-module-path "$build/ChessKit.swiftmodule" "${sources[@]}" -o "$build/libChessKit.a"
 xcrun --sdk macosx swiftc -target "$target" -module-cache-path "$module_cache" -I "$build" -L "$build" -lChessKit \
     -swift-version 5 -default-isolation MainActor -parse-as-library "$repo/Tests/SpeechComparison.swift" \
-    "$repo/VoiceChess/"{AppSettings,AudioSessionManager,ChessEngineManager,LiveSpeechTranscription,MoveParser,SpeechRecognizerManager,SpokenMoveMatcher}.swift \
+    "$repo/VoiceBoard/"{AppSettings,AudioSessionManager,ChessEngineManager,LiveSpeechTranscription,MoveParser,SpeechRecognizerManager,SpokenMoveMatcher}.swift \
     -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$app/Contents/Info.plist" \
-    -o "$app/Contents/MacOS/VoiceChessSpeechComparison"
+    -o "$app/Contents/MacOS/VoiceBoardSpeechComparison"
 
 if [[ "$1" == --validate ]]; then
-    "$app/Contents/MacOS/VoiceChessSpeechComparison" "$@"
+    "$app/Contents/MacOS/VoiceBoardSpeechComparison" "$@"
     exit
 fi
 

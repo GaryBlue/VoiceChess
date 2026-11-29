@@ -14,24 +14,24 @@ From this directory:
 
 ```sh
 # List targets and schemes
-xcodebuild -list -project VoiceChess.xcodeproj
+xcodebuild -list -project VoiceBoard.xcodeproj
 
 # Build the app for the native simulator architecture
-xcodebuild build -project VoiceChess.xcodeproj -scheme MyApp \
+xcodebuild build -project VoiceBoard.xcodeproj -scheme VoiceBoard \
   -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO
 
 # Run the unit tests on macOS
-xcodebuild test -project VoiceChess.xcodeproj -scheme MyApp \
+xcodebuild test -project VoiceBoard.xcodeproj -scheme VoiceBoard \
   -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO
 ```
 
-The Xcode scheme `MyApp` includes the `VoiceChessTests` target.
+The Xcode scheme `VoiceBoard` includes the `VoiceBoardTests` target.
 
 ### CI
 
 Workflow: `.github/workflows/ci.yml` (`CI`), triggered by `push` and `pull_request` on `macos-latest` with Xcode 27.2. It runs:
 
-1. `xcodebuild test -project VoiceChess.xcodeproj -scheme MyApp -configuration Debug -destination 'platform=macOS' -derivedDataPath .build/derived-data CODE_SIGNING_ALLOWED=NO`
+1. `xcodebuild test -project VoiceBoard.xcodeproj -scheme VoiceBoard -configuration Debug -destination 'platform=macOS' -derivedDataPath .build/derived-data CODE_SIGNING_ALLOWED=NO`
 2. `bash Tools/check-crossword.sh`
 3. Standalone `swiftc` checks from `Tests/AdditionalGameChecks.swift` and `Tests/SpokenMoveMatcherChecks.swift`
 
@@ -44,11 +44,11 @@ The original check scripts still run without building the app:
 ```sh
 bash Tools/check-crossword.sh
 
-swiftc VoiceChess/CheckersGame.swift VoiceChess/HangmanGame.swift \
-  VoiceChess/VoiceGameDifficulty.swift Tests/AdditionalGameChecks.swift \
+swiftc VoiceBoard/CheckersGame.swift VoiceBoard/HangmanGame.swift \
+  VoiceBoard/VoiceGameDifficulty.swift Tests/AdditionalGameChecks.swift \
   -o /tmp/check-additional && /tmp/check-additional
 
-swiftc VoiceChess/MoveParser.swift VoiceChess/SpokenMoveMatcher.swift \
+swiftc VoiceBoard/MoveParser.swift VoiceBoard/SpokenMoveMatcher.swift \
   Tests/SpokenMoveMatcherChecks.swift -o /tmp/check-spoken && /tmp/check-spoken
 ```
 
@@ -67,7 +67,7 @@ Release checklist: first-run permissions, offline-only speech on/off, OS speech-
 
 ## Architecture
 
-- `VoiceChess/` — app sources.
+- `VoiceBoard/` — app sources.
   - `GameCoordinator.swift` owns the interaction state and wires speech recognition, synthesis, engines, and game sessions together. Its dependencies are injected through `CoordinatorServices.swift`; `GameStateMachine.swift` records and validates explicit state transitions, and `VoiceCommandClassifier.swift` holds pure command phrase predicates.
   - `VoiceGame.swift` is the enum that dispatches to the non-chess games; `ChessEngineManager.swift` handles chess rules, move parsing, and analysis.
   - `SpeechRecognizerManager.swift` prefers `SpeechTranscriber` and falls back to `SFSpeechRecognizer`. Offline-only recognition is enforced through `AppSettings`.
@@ -75,21 +75,21 @@ Release checklist: first-run permissions, offline-only speech on/off, OS speech-
   - `VoiceSynthesizer.swift`, `AudioSessionManager.swift`, and the bundled `.aiff` assets provide speech, earcons, and audio-session coordination.
   - `ChessEngineManager`, `StockfishEngineManager`, and `MaiaCoreMLEngineManager` implement difficulty tiers; `PuzzleLibrary.swift` and `GameSessionStore.swift` provide puzzles and checkpointing.
   - `ContentView.swift` presents a single voice-first status card with secondary microphone, transcript, history, and command cards. `VoiceStatusPresentation.swift` maps coordinator state to consistent visual tones and copy.
-- `VoiceChessTests/` — XCTest coverage converted from the standalone scripts.
+- `VoiceBoardTests/` — XCTest coverage converted from the standalone scripts.
 - `Tests/` — original standalone checks and speech-comparison tooling.
 - `Tools/` — lexicon generation, speech comparison, and Maia Core ML export utilities.
-- `VoiceChess/Resources/` — dictionaries, puzzles, Stockfish NNUE, and the Maia Core ML model.
+- `VoiceBoard/Resources/` — dictionaries, puzzles, Stockfish NNUE, and the Maia Core ML model.
 
 ## Resource management
 
 | Resource | Path | Approx. size | Used by | Delivery |
 |---|---|---:|---|---|
-| Stockfish NNUE | `VoiceChess/Resources/nn-68752b755c93.nnue` | ~132 MB | Chess evaluation | Bundled |
-| Maia Core ML model | `VoiceChess/Resources/Maia3-5M.mlpackage` | Model package | Maia analysis | Bundled |
-| Crossword lexicon | `VoiceChess/Resources/crossword-lexicon-v1.tsv` | ~2.2 MB | Crossword rules/opponent | Bundled |
-| CMUdict | `VoiceChess/Resources/cmudict.txt` | ~3.5 MB | Spoken move matching | Bundled |
-| Britfone | `VoiceChess/Resources/britfone.csv` | ~423 KB | Optional British pronunciation matching | Bundled |
-| Mate puzzles | `VoiceChess/Resources/mate_puzzles.json` | ~247 KB | Puzzle mode | Bundled |
+| Stockfish NNUE | `VoiceBoard/Resources/nn-68752b755c93.nnue` | ~132 MB | Chess evaluation | Bundled |
+| Maia Core ML model | `VoiceBoard/Resources/Maia3-5M.mlpackage` | Model package | Maia analysis | Bundled |
+| Crossword lexicon | `VoiceBoard/Resources/crossword-lexicon-v1.tsv` | ~2.2 MB | Crossword rules/opponent | Bundled |
+| CMUdict | `VoiceBoard/Resources/cmudict.txt` | ~3.5 MB | Spoken move matching | Bundled |
+| Britfone | `VoiceBoard/Resources/britfone.csv` | ~423 KB | Optional British pronunciation matching | Bundled |
+| Mate puzzles | `VoiceBoard/Resources/mate_puzzles.json` | ~247 KB | Puzzle mode | Bundled |
 
 On-demand resource delivery is **not implemented**. If it is added, document the resource tags, trigger points, offline/failure UX, storage impact, and release verification. These app resources are separate from speech-language assets downloaded by the OS for `SpeechTranscriber`/`SFSpeechRecognizer`.
 

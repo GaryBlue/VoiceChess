@@ -1,11 +1,11 @@
 // From the repository root:
-// swiftc VoiceChess/{MoveParser,SpokenMoveMatcher}.swift Tests/SpokenMoveMatcherChecks.swift -o /tmp/check-spoken-moves && /tmp/check-spoken-moves
+// swiftc VoiceBoard/{MoveParser,SpokenMoveMatcher}.swift Tests/SpokenMoveMatcherChecks.swift -o /tmp/check-spoken-moves && /tmp/check-spoken-moves
 import Foundation
 
 @main
 struct SpokenMoveMatcherChecks {
 	static func main() {
-		let url = URL(fileURLWithPath: "VoiceChess/Resources/cmudict.txt")
+		let url = URL(fileURLWithPath: "VoiceBoard/Resources/cmudict.txt")
 		let matcher = SpokenMoveMatcher(dictionaryURL: url)
 		let moves = [
 			SpokenMoveCandidate(uci: "a1a5", piece: "rook", captures: false),
@@ -36,7 +36,7 @@ struct SpokenMoveMatcherChecks {
 		let exact = matcher.scores(for: "rook to A5", candidates: moves)["a1a5"]!
 		precondition(exact + SpokenMoveMatcher.alternativeCost < uncertain)
 
-		let britishDictionary = URL(fileURLWithPath: "VoiceChess/Resources/britfone.csv")
+		let britishDictionary = URL(fileURLWithPath: "VoiceBoard/Resources/britfone.csv")
 		let d4 = SpokenMoveCandidate(uci: "d2d4", piece: "pawn", captures: false)
 		let a4 = SpokenMoveCandidate(uci: "a2a4", piece: "pawn", captures: false)
 		let qe2 = SpokenMoveCandidate(uci: "d1e2", piece: "queen", captures: false)

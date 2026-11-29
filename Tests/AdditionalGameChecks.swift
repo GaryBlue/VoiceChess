@@ -1,5 +1,5 @@
 // From the repository root:
-// swiftc VoiceChess/{CheckersGame,HangmanGame,VoiceGameDifficulty}.swift Tests/AdditionalGameChecks.swift -o /tmp/check-additional-games && /tmp/check-additional-games
+// swiftc VoiceBoard/{CheckersGame,HangmanGame,VoiceGameDifficulty}.swift Tests/AdditionalGameChecks.swift -o /tmp/check-additional-games && /tmp/check-additional-games
 import Foundation
 
 @main
@@ -136,7 +136,7 @@ struct AdditionalGameChecks {
 	}
 
 	private static func hangmanDictionary() {
-		let dictionary = URL(fileURLWithPath: "VoiceChess/Resources/hangman-words.txt")
+		let dictionary = URL(fileURLWithPath: "VoiceBoard/Resources/hangman-words.txt")
 		let words = HangmanGame.playableWords(from: dictionary)
 		precondition(words.count > 1_000 && Set(words).count == words.count)
 		precondition(words.allSatisfy { (5...8).contains($0.count) })

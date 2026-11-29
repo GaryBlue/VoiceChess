@@ -9,7 +9,7 @@ struct CrosswordGameSimulation {
 		mutating func next() -> UInt64 { state = state &* 6364136223846793005 &+ 1442695040888963407; return state }
 	}
 	static func main() throws {
-		let dictionary = CrosswordLexicon(text: try String(contentsOfFile: "VoiceChess/Resources/crossword-lexicon-v1.tsv", encoding: .utf8))
+		let dictionary = CrosswordLexicon(text: try String(contentsOfFile: "VoiceBoard/Resources/crossword-lexicon-v1.tsv", encoding: .utf8))
 		var rng = Seeded()
 		let initialBag = R.fullBag.shuffled(using: &rng)
 		for difficulty in VoiceGameDifficulty.allCases {

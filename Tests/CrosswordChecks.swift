@@ -1,5 +1,5 @@
 // From the repository root:
-// swiftc -O -module-cache-path /tmp/crossword-module-cache VoiceChess/{CrosswordLexicon,CrosswordRules,CrosswordSpeech,CrosswordGame,CrosswordOpponent,VoiceGameDifficulty}.swift Tests/CrosswordChecks.swift -o /tmp/check-crossword && /tmp/check-crossword
+// swiftc -O -module-cache-path /tmp/crossword-module-cache VoiceBoard/{CrosswordLexicon,CrosswordRules,CrosswordSpeech,CrosswordGame,CrosswordOpponent,VoiceGameDifficulty}.swift Tests/CrosswordChecks.swift -o /tmp/check-crossword && /tmp/check-crossword
 import Foundation
 
 @main
@@ -142,7 +142,7 @@ struct CrosswordChecks {
 		precondition(scoreless.finished && scoreless.scores == [10, 20])
 	}
 	static func bundledDictionary() throws {
-		let text = try String(contentsOfFile: "VoiceChess/Resources/crossword-lexicon-v1.tsv", encoding: .utf8)
+		let text = try String(contentsOfFile: "VoiceBoard/Resources/crossword-lexicon-v1.tsv", encoding: .utf8)
 		let start = Date(), dictionary = CrosswordLexicon(text: text)
 		precondition(dictionary.wordCount == 194_152)
 		for word in ["CAT", "COLOUR", "COLOR", "QUIZ", "AT", "QI"] { precondition(dictionary.contains(word), word) }
