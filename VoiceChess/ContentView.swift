@@ -10,6 +10,10 @@ struct ContentView: View {
 	@Environment(\.scenePhase) private var scenePhase
 	@StateObject private var coordinator = GameCoordinator()
 
+	private var title: String {
+		coordinator.voiceGame?.choice.rawValue ?? "Voice Chess"
+	}
+
 	private var isListening: Bool {
 		if case .listening = coordinator.currentState { return true }
 		return false
@@ -45,8 +49,14 @@ struct ContentView: View {
 				.frame(maxWidth: .infinity, alignment: .top)
 			}
 			.background(VoiceBackground())
-			.navigationTitle(coordinator.voiceGame?.choice.rawValue ?? "Voice Chess")
 			.toolbar {
+				ToolbarItem(placement: .principal) {
+					Text(title)
+						.font(.headline.weight(.semibold))
+						.lineLimit(1)
+						.minimumScaleFactor(0.85)
+						.accessibilityAddTraits(.isHeader)
+				}
 				ToolbarItem(placement: .primaryAction) {
 					Button {
 						coordinator.openSettings()
