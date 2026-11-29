@@ -4,6 +4,26 @@ import Speech
 import Accelerate
 import os
 
+/// Tracks whether a microphone tap still belongs to the active capture. The
+/// audio tap runs on a realtime queue, so it needs a lock-protected flag rather
+/// than MainActor state.
+private nonisolated final class AudioCaptureToken: @unchecked Sendable {
+	private let lock = NSLock()
+	private var valid = true
+
+	var isValid: Bool {
+		lock.lock()
+		defer { lock.unlock() }
+		return valid
+	}
+
+	func invalidate() {
+		lock.lock()
+		valid = false
+		lock.unlock()
+	}
+}
+
 final class SpeechRecognizerManager {
 	typealias Backend = SpeechBackend
 
@@ -41,8 +61,8 @@ final class SpeechRecognizerManager {
 	private var liveTranscription: LiveSpeechTranscription?
 	private var engine: AVAudioEngine?
 	private var activeCaptureID: UUID?
+	private var captureToken: AudioCaptureToken?
 	private var useFallback = false
-	private var m_debugString: String?
 	private(set) var backend: Backend?
 
 	nonisolated func requestMicrophonePermission() async -> Bool {
@@ -141,6 +161,8 @@ final class SpeechRecognizerManager {
 							  onResult: @escaping ([String], Bool, Error?) -> Void) async throws {
 		try await AudioSessionManager.shared.activate(.recording)
 		try checkCapture(captureID)
+		let token = AudioCaptureToken()
+		captureToken = token
 		let engine = AVAudioEngine()
 		let input = engine.inputNode
 		let format = input.outputFormat(forBus: 0)
@@ -166,34 +188,20 @@ final class SpeechRecognizerManager {
 			Self.configure(request, contextualStrings: contextualStrings, offlineOnly: offlineOnly)
 			self.request = request
 			backend = .legacy
-			task = recognizer.recognitionTask(with: request) { [weak self, weak request] result, error in
-				DispatchQueue.main.async {
-					guard let self, let request, self.request === request, self.activeCaptureID == captureID else { return }
-					let finished = result?.isFinal == true || error != nil || self.m_debugString != nil
-					let readings = if let debug = self.m_debugString { debug.isEmpty ? [] : [debug] }
-						else { result.map(Self.rankedTranscripts) ?? [] }
-					onResult(readings, finished, error)
-				}
-			}
+			task = Self.startLegacyRecognition(recognizer: recognizer, request: request, token: token,
+											  isCurrent: { [weak self, weak request] in
+												  guard let self, let request else { return false }
+												  return self.request === request && self.activeCaptureID == captureID
+											  },
+											  onResult: { readings, finished, error in
+												  onResult(readings, finished, error)
+											  })
 		}
 
-		input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] audio, _ in
-			guard let copied = CopiedAudioBuffer(audio), copied.frameLength > 0 else { return }
-			DispatchQueue.main.async {
-				guard let self, self.activeCaptureID == captureID, self.engine != nil else { return }
-				let buffer = copied.buffer
-				if let channels = buffer.floatChannelData {
-					var rms: Float = 0
-					for channel in 0..<Int(buffer.format.channelCount) {
-						var channelRMS: Float = 0
-						vDSP_rmsqv(channels[channel], vDSP_Stride(buffer.stride), &channelRMS, vDSP_Length(buffer.frameLength))
-						rms = max(rms, channelRMS)
-					}
-					onLevel(20 * log10(max(rms, 0.000001)))
-				}
-				self.liveTranscription?.append(buffer)
-				self.request?.append(buffer)
-			}
+		Self.installAudioTap(on: input, format: format, token: token, onLevel: onLevel) { [weak self] copied in
+			guard let self, self.activeCaptureID == captureID, self.engine != nil else { return }
+			self.liveTranscription?.append(copied.buffer)
+			self.request?.append(copied.buffer)
 		}
 		self.engine = engine
 		engine.prepare()
@@ -209,6 +217,8 @@ final class SpeechRecognizerManager {
 	}
 
 	private func stopMicrophone() {
+		captureToken?.invalidate()
+		captureToken = nil
 		engine?.stop()
 		engine?.inputNode.removeTap(onBus: 0)
 		self.engine = nil
@@ -240,6 +250,54 @@ final class SpeechRecognizerManager {
 		task = nil
 		liveTranscription?.cancel()
 		liveTranscription = nil
+	}
+
+	/// The tap callback is delivered on a realtime audio queue. Building the
+	/// closure in a nonisolated context prevents Swift from inferring MainActor
+	/// isolation for it and asserting at callback entry.
+	private nonisolated static func installAudioTap(
+		on input: AVAudioInputNode,
+		format: AVAudioFormat,
+		token: AudioCaptureToken,
+		onLevel: @escaping @MainActor (Float) -> Void,
+		onBuffer: @escaping @MainActor (CopiedAudioBuffer) -> Void
+	) {
+		input.installTap(onBus: 0, bufferSize: 2048, format: format) { audio, _ in
+			guard token.isValid, let copied = CopiedAudioBuffer(audio), copied.frameLength > 0 else { return }
+			DispatchQueue.main.async {
+				let buffer = copied.buffer
+				if let channels = buffer.floatChannelData {
+					var rms: Float = 0
+					for channel in 0..<Int(buffer.format.channelCount) {
+						var channelRMS: Float = 0
+						vDSP_rmsqv(channels[channel], vDSP_Stride(buffer.stride), &channelRMS, vDSP_Length(buffer.frameLength))
+						rms = max(rms, channelRMS)
+					}
+					onLevel(20 * log10(max(rms, 0.000001)))
+				}
+				onBuffer(copied)
+			}
+		}
+	}
+
+	/// Recognition callbacks can arrive off the main queue, so the callback is
+	/// also created in a nonisolated context and hops explicitly.
+	private nonisolated static func startLegacyRecognition(
+		recognizer: SFSpeechRecognizer,
+		request: SFSpeechAudioBufferRecognitionRequest,
+		token: AudioCaptureToken,
+		isCurrent: @escaping @MainActor () -> Bool,
+		onResult: @escaping @MainActor ([String], Bool, Error?) -> Void
+	) -> SFSpeechRecognitionTask {
+		recognizer.recognitionTask(with: request) { result, error in
+			guard token.isValid else { return }
+			let readings = result.map(rankedTranscripts) ?? []
+			let finished = result?.isFinal == true || error != nil
+			Task { @MainActor in
+				guard isCurrent() else { return }
+				onResult(readings, finished, error)
+			}
+		}
 	}
 }
 
