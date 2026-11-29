@@ -76,8 +76,9 @@ struct ContentView: View {
 					titleView
 				}
 #else
-				ToolbarItem(placement: .topBarLeading) {
+				ToolbarItem(placement: .title) {
 					titleView
+						.frame(maxWidth: .infinity, alignment: .leading)
 				}
 #endif
 				ToolbarItem(placement: .primaryAction) {
