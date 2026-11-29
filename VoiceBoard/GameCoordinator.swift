@@ -533,9 +533,14 @@ final class GameCoordinator: ObservableObject {
 			reportPermissionIssue(.microphone)
 			return false
 		}
-		guard await speechManager.requestSpeechRecognitionPermission() else {
-			reportPermissionIssue(.speechRecognition)
-			return false
+		// The Speech framework authorization prompt mentions Apple processing even
+		// when recognition stays on-device. Offline-only mode never uses the
+		// server-backed fallback, so don't request that authorization up front.
+		if !offlineOnly {
+			guard await speechManager.requestSpeechRecognitionPermission() else {
+				reportPermissionIssue(.speechRecognition)
+				return false
+			}
 		}
 		permissionIssue = nil
 		return true

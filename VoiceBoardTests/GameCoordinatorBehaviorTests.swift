@@ -100,6 +100,21 @@ final class GameCoordinatorBehaviorTests: XCTestCase {
 		check(speech.startCalls.isEmpty)
 	}
 
+	func testOfflineOnlySetupDoesNotRequestSpeechAuthorization() async {
+		let (coordinator, speech, audio, _, _) = makeCoordinator()
+		coordinator.setOfflineOnly(true)
+
+		coordinator.beginVoiceSetup()
+		await Task.yield()
+		await Task.yield()
+
+		check(speech.microphonePermissionCount == 1)
+		check(speech.speechPermissionCount == 0)
+		check(coordinator.permissionIssue == nil)
+		check(audio.spoken.last?.localizedCaseInsensitiveContains("voice check passed") == true)
+		check(speech.startCalls.isEmpty)
+	}
+
 	func testDeniedMicrophonePermissionIsSpokenAndBlocksListening() async {
 		let (coordinator, speech, audio, _, _) = makeCoordinator()
 		speech.permissionResult = false
