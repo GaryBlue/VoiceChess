@@ -1,4 +1,5 @@
 import AVFoundation
+import os
 
 @MainActor final class AudioSessionManager {
 	static let shared = AudioSessionManager()
@@ -56,7 +57,7 @@ import AVFoundation
 			do {
 				_ = try await AVAudioSession.sharedInstance().deactivate(options: [.notifyOthersOnDeactivation])
 			} catch {
-				print("Unable to deactivate audio session: \(error.localizedDescription)")
+				VoiceChessLog.audio.error("Unable to deactivate audio session: \(error.localizedDescription, privacy: .public)")
 			}
 			#endif
 		}

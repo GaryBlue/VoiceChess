@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    name: Build and test
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '27.2'
+
+      - name: Build and run unit tests (macOS)
+        run: |
+          xcodebuild test \
+            -project VoiceChess.xcodeproj \
+            -scheme MyApp \
+            -configuration Debug \
+            -destination 'platform=macOS' \
+            -derivedDataPath .build/derived-data \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Run standalone logic checks
+        run: |
+          bash Tools/check-crossword.sh
+          check_dir="$(mktemp -d "${TMPDIR:-/tmp}/voicechess-ci.XXXXXX")"
+          swiftc -module-cache-path "$check_dir/modules" \
+            VoiceChess/CheckersGame.swift VoiceChess/HangmanGame.swift VoiceChess/VoiceGameDifficulty.swift \
+            Tests/AdditionalGameChecks.swift -o "$check_dir/additional"
+          "$check_dir/additional"
+          swiftc -module-cache-path "$check_dir/modules" \
+            VoiceChess/MoveParser.swift VoiceChess/SpokenMoveMatcher.swift \
+            Tests/SpokenMoveMatcherChecks.swift -o "$check_dir/spoken"
+          "$check_dir/spoken"

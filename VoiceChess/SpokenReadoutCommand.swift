@@ -154,7 +154,7 @@ enum SpokenReadoutCommand: Equatable {
 			?? matcher?.closestWord(to: String(word), candidates: candidates, spellings: spellings)
 	}
 
-	private static func pieceNames(_ kind: Piece.Kind) -> [String] {
+	private nonisolated static func pieceNames(_ kind: Piece.Kind) -> [String] {
 		let name = kind.description.lowercased()
 		return kind == .pawn ? [name, "pawns", "paws"] : [name, name + "s"]
 	}

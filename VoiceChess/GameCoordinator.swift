@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import ChessKit
+import os
 
 private extension Move {
 	var earcon: Earcon {
@@ -110,7 +111,7 @@ private enum MoveAuthor: String {
 	}
 }
 
-enum GameState {
+nonisolated enum GameState: Equatable, Sendable {
 	case waitingForPlayer
 	case requestingPermission
 	case recoveringAudio
@@ -125,13 +126,13 @@ enum GameState {
 
 final class GameCoordinator: ObservableObject {
 	@Published private(set) var settingsPresented = false
-	@Published private(set) var offlineOnly = AppSettings.shared.offlineOnly
-	@Published private(set) var assistLevel = AppSettings.shared.assistLevel
+	@Published private(set) var offlineOnly: Bool
+	@Published private(set) var assistLevel: AssistSetting
 	var effectiveAssistance: AssistanceLevel { assistLevel.resolved(for: selectedDifficulty) }
 
 	func setAssistLevel(_ level: AssistSetting) {
 		stopForBackground()
-		AppSettings.shared.assistLevel = level
+		settings.assistLevel = level
 		assistLevel = level
 		if pendingDangerAnnouncement != nil {
 			pendingDangerAnnouncement = currentDangers().first { !announcedDangerSquares.contains($0.square) }
@@ -157,7 +158,7 @@ final class GameCoordinator: ObservableObject {
 
 	func setOfflineOnly(_ enabled: Bool) {
 		stopForBackground()
-		AppSettings.shared.offlineOnly = enabled
+		settings.offlineOnly = enabled
 		offlineOnly = enabled
 		speechManager.offlineOnly = enabled
 		speakSettings()
@@ -210,7 +211,17 @@ final class GameCoordinator: ObservableObject {
 		}
 	}
 
-	@Published var currentState: GameState = .waitingForPlayer
+	private var stateMachine = GameStateMachine()
+	var currentState: GameState {
+		get { stateMachine.current }
+		set {
+			guard stateMachine.current != newValue else { return }
+			objectWillChange.send()
+			stateMachine.transition(to: newValue)
+		}
+	}
+	var stateHistory: [GameState] { stateMachine.history }
+	var invalidStateTransitions: [GameStateTransition] { stateMachine.invalidTransitions }
 	@Published var moveHistory: [String] = []
 	@Published private(set) var gameStarted = false
 	@Published private(set) var voiceGame: VoiceGame?
@@ -319,21 +330,32 @@ final class GameCoordinator: ObservableObject {
 	private var puzzleSolutionIndex = 1
 	private var puzzleSolved = false
 	private var usedPuzzleIDs: Set<String> = []
-	private var completedPuzzleIDs = GameSessionStore.shared.completedPuzzleIDs
-	private let sessionStore = GameSessionStore.shared
+	private var completedPuzzleIDs: Set<String>
+	private let sessionStore: any GameSessionStoring
+	private let settings: any AppSettingsProviding
 	private var startupRestoreChecked = false
 	private var resumeAITurnAfterAnnouncement = false
-	private let speechManager = SpeechRecognizerManager()
-	let synthesizer = VoiceSynthesizer()
+	private let speechManager: any SpeechServicing
+	let synthesizer: any AudioOutputServicing
 	let engine = ChessEngineManager()
 	private let stockfish = StockfishEngineManager()
 	private let maia = MaiaCoreMLEngineManager()
-	
-	init() {
-		synthesizer.onSpeechFinished = { [weak self] in
-			DispatchQueue.main.async {
-				self?.handleSpeechFinished()
-			}
+
+	init(
+		speechManager: any SpeechServicing = SpeechRecognizerManager(),
+		synthesizer: any AudioOutputServicing = VoiceSynthesizer(),
+		sessionStore: any GameSessionStoring = GameSessionStore.shared,
+		settings: any AppSettingsProviding = AppSettings.shared
+	) {
+		self.speechManager = speechManager
+		self.synthesizer = synthesizer
+		self.sessionStore = sessionStore
+		self.settings = settings
+		self.completedPuzzleIDs = sessionStore.completedPuzzleIDs
+		self.offlineOnly = settings.offlineOnly
+		self.assistLevel = settings.assistLevel
+		self.synthesizer.onSpeechFinished = { [weak self] in
+			self?.handleSpeechFinished()
 		}
 	}
 
@@ -651,9 +673,7 @@ final class GameCoordinator: ObservableObject {
 	}
 
 	private func withoutHesitationMarker(_ text: String) -> String {
-		text.replacingOccurrences(of: #"(?<![\p{L}\p{N}_#])#hm\b[.,!?]*"#, with: "",
-								  options: [.regularExpression, .caseInsensitive])
-			.trimmingCharacters(in: .whitespacesAndNewlines)
+		VoiceCommandClassifier.withoutHesitationMarker(text)
 	}
 
 	private func updateAmbientNoiseEstimate(_ decibels: Float) {
@@ -711,7 +731,7 @@ final class GameCoordinator: ObservableObject {
 						guard finished, let self else { return }
 						speechManager.stopListening()
 						currentState = .waitingForPlayer
-						if let error { print("Audio recovery probe: \(error.localizedDescription)") }
+						if let error { VoiceChessLog.audio.error("Audio recovery probe: \(error.localizedDescription, privacy: .public)") }
 					}
 					currentState = .listening
 					try? await Task.sleep(for: .milliseconds(600))
@@ -1241,20 +1261,11 @@ final class GameCoordinator: ObservableObject {
 	}
 
 	private func isHelpCommand(_ text: String) -> Bool {
-		let words = text.lowercased()
-			.components(separatedBy: CharacterSet.alphanumerics.inverted)
-			.filter { !$0.isEmpty }
-		return ["help", "commands", "list commands", "what can i say", "what are the commands"]
-			.contains(words.joined(separator: " "))
+		VoiceCommandClassifier.isHelpCommand(text)
 	}
 
 	private func isOverlongUtterance(_ text: String) -> Bool {
-		let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-		let wordCount = trimmed.components(separatedBy: .whitespacesAndNewlines)
-			.filter { !$0.isEmpty }.count
-		// A spelled fifteen-letter word plus two explicit blank squares is longer than a chess move.
-		if case .crossword = voiceGame { return wordCount > 40 || trimmed.count > 300 }
-		return wordCount > 14 || trimmed.count > 100
+		VoiceCommandClassifier.isOverlongUtterance(text, isCrossword: voiceGame?.choice == .crossword)
 	}
 
 	private func announceHelp() {
@@ -1275,11 +1286,7 @@ final class GameCoordinator: ObservableObject {
 	}
 
 	private func isNewGameCommand(_ text: String) -> Bool {
-		let words = text.lowercased()
-			.components(separatedBy: CharacterSet.alphanumerics.inverted)
-			.filter { !$0.isEmpty }
-		let phrase = words.joined(separator: " ")
-		return ["new game", "start new game", "start a new game", "restart", "restart game", "new chess game"].contains(phrase)
+		VoiceCommandClassifier.isNewGameCommand(text)
 	}
 
 
@@ -1456,10 +1463,7 @@ final class GameCoordinator: ObservableObject {
 	}
 
 	private func isUndoCommand(_ text: String) -> Bool {
-		let words = text.lowercased()
-			.components(separatedBy: CharacterSet.alphanumerics.inverted)
-			.filter { !$0.isEmpty }
-		return ["undo", "undo that", "take back", "takeback", "take that back"].contains(words.joined(separator: " "))
+		VoiceCommandClassifier.isUndoCommand(text)
 	}
 
 	private func undoLastTurn() {
@@ -1703,23 +1707,19 @@ final class GameCoordinator: ObservableObject {
 	}
 
 	private func normalizedCommand(_ text: String) -> String {
-		text.lowercased()
-			.components(separatedBy: CharacterSet.alphanumerics.inverted)
-			.filter { !$0.isEmpty }
-			.joined(separator: " ")
+		VoiceCommandClassifier.normalizedCommand(text)
 	}
 
 	private func isPuzzleStartCommand(_ text: String) -> Bool {
-		["puzzle", "puzzle mode", "start puzzle", "start puzzles", "mate in one", "mate in two", "mate in three"]
-			.contains(normalizedCommand(text))
+		VoiceCommandClassifier.isPuzzleStartCommand(text)
 	}
 
 	private func isCancelPuzzleCommand(_ text: String) -> Bool {
-		["cancel puzzle", "stop puzzle", "quit puzzle"].contains(normalizedCommand(text))
+		VoiceCommandClassifier.isCancelPuzzleCommand(text)
 	}
 
 	private func isNextPuzzleCommand(_ text: String) -> Bool {
-		["next", "next puzzle", "another puzzle", "new puzzle"].contains(normalizedCommand(text))
+		VoiceCommandClassifier.isNextPuzzleCommand(text)
 	}
 
 	private func startPuzzleMode(mateIn: Int?) {
@@ -2115,23 +2115,11 @@ final class GameCoordinator: ObservableObject {
 	}
 
 	private func isRepeatCommand(_ text: String) -> Bool {
-		let command = text.lowercased()
-			.components(separatedBy: CharacterSet.alphanumerics.inverted)
-			.filter { !$0.isEmpty }
-		return [
-			"repeat", "repeat that", "say again", "what was that", "what did you say",
-			"come again", "one more time"
-		].contains(command.joined(separator: " "))
+		VoiceCommandClassifier.isRepeatCommand(text)
 	}
 
 	private func isHintCommand(_ text: String) -> Bool {
-		let command = text.lowercased()
-			.components(separatedBy: CharacterSet.alphanumerics.inverted)
-			.filter { !$0.isEmpty }
-		return [
-			"hint", "give me a hint", "suggest a move", "suggest move",
-			"what should i play", "what move should i play"
-		].contains(command.joined(separator: " "))
+		VoiceCommandClassifier.isHintCommand(text)
 	}
 
 	private func requestHint() {

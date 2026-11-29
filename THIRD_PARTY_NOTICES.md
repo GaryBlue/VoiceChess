@@ -1,6 +1,6 @@
 # Third-party notices
 
-VoiceChess includes Stockfish through [StockfishEmbedded](https://github.com/Trickfest/StockfishEmbedded), which vendors the [Stockfish](https://github.com/official-stockfish/Stockfish) chess engine.
+Use `LEGAL_REVIEW.md` to record the pre-release compliance review for these components. VoiceChess includes Stockfish through [StockfishEmbedded](https://github.com/Trickfest/StockfishEmbedded), which vendors the [Stockfish](https://github.com/official-stockfish/Stockfish) chess engine.
 
 Stockfish and StockfishEmbedded are licensed under GNU GPL version 3. The package's `LICENSE` and the upstream Stockfish `Copying.txt` contain the full license texts and attribution. The corresponding source for the exact package revision is available from the StockfishEmbedded repository.
 

@@ -38,7 +38,7 @@ struct SpokenMoveCandidate {
 
 /// Weighted edit distance on phonemes. Word boundaries disappear after lookup,
 /// so merged and split words use the same alignment as ordinary substitutions.
-struct SpokenMoveMatcher {
+struct SpokenMoveMatcher: Sendable {
 	static let shared = SpokenMoveMatcher(dictionaryURL: Bundle.main.url(forResource: "cmudict", withExtension: "txt"))
 
 	// Scores are edits per expected phoneme. Transcript rank is a small tie-breaker.
@@ -51,7 +51,7 @@ struct SpokenMoveMatcher {
 
 	private let pronunciations: [Substring: Substring]
 	private let britishPronunciations: [String: String]
-	private let numbers: NumberFormatter
+	private let cardinals: [Int: String]
 	private let digitNames = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
 
 	static func usesBritishPronunciations(for localeIdentifier: String) -> Bool {
@@ -71,9 +71,16 @@ struct SpokenMoveMatcher {
 		pronunciations = entries
 		let useBritish = Self.usesBritishPronunciations(for: localeIdentifier)
 		britishPronunciations = useBritish ? Self.loadBritishPronunciations(from: britishDictionaryURL) : [:]
-		numbers = NumberFormatter()
-		numbers.numberStyle = .spellOut
-		numbers.locale = Locale(identifier: useBritish ? "en_GB" : "en_US")
+		// NumberFormatter is not Sendable, so spellings are generated once here
+		// and the matcher stores only an immutable lookup table.
+		let formatter = NumberFormatter()
+		formatter.numberStyle = .spellOut
+		formatter.locale = Locale(identifier: useBritish ? "en_GB" : "en_US")
+		var spellings: [Int: String] = [:]
+		for value in 0...999 {
+			spellings[value] = formatter.string(from: NSNumber(value: value))
+		}
+		cardinals = spellings
 	}
 
 	private static let britishVowels = [
@@ -174,11 +181,11 @@ struct SpokenMoveMatcher {
 			guard word.count <= 3 else { return [] }
 			let digits = word.compactMap { $0.wholeNumberValue.map { digitNames[$0] } }
 			var options = [digits]
-			if word.count > 1, let cardinal = numbers.string(from: NSNumber(value: value)) {
+			if word.count > 1, let cardinal = cardinals[value] {
 				options.append(tokens(cardinal))
 			}
 			if word.count == 3, let tail = Int(word.dropFirst()),
-			   let cardinal = numbers.string(from: NSNumber(value: tail)) {
+			   let cardinal = cardinals[tail] {
 				options.append([digits[0]] + tokens(cardinal))
 			}
 			variants = Array(variants.flatMap { prefix in options.map { prefix + $0 } }.prefix(12))

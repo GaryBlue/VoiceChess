@@ -2,12 +2,10 @@ import Foundation
 import Speech
 import AVFoundation
 import Accelerate
+import os
 
 final class SpeechRecognizerManager {
-	enum Backend: String {
-		case speechTranscriber = "SpeechTranscriber"
-		case legacy = "SFSpeechRecognizer (fallback)"
-	}
+	typealias Backend = SpeechBackend
 
 	static func configure(_ request: SFSpeechRecognitionRequest, contextualStrings: [String], offlineOnly: Bool = false) {
 		request.shouldReportPartialResults = true
@@ -90,7 +88,7 @@ final class SpeechRecognizerManager {
 					try checkCapture(captureID)
 					useFallback = true
 					releaseCapture()
-					print("SpeechTranscriber could not start: \(error.localizedDescription)")
+					VoiceChessLog.speech.error("SpeechTranscriber could not start: \(error.localizedDescription, privacy: .public)")
 				}
 			}
 			try checkCapture(captureID)
@@ -128,7 +126,7 @@ final class SpeechRecognizerManager {
 		} catch {
 			try Task.checkCancellation()
 			useFallback = true
-			print("SpeechTranscriber model is unavailable: \(error.localizedDescription)")
+			VoiceChessLog.speech.error("SpeechTranscriber model is unavailable: \(error.localizedDescription, privacy: .public)")
 			return nil
 		}
 	}
@@ -155,7 +153,7 @@ final class SpeechRecognizerManager {
 				guard let self, activeCaptureID == captureID, backend == .speechTranscriber else { return }
 				if let error {
 					fallBackAfterTranscriptionFailure()
-					print("SpeechTranscriber failed: \(error.localizedDescription)")
+					VoiceChessLog.speech.error("SpeechTranscriber failed: \(error.localizedDescription, privacy: .public)")
 				}
 				onResult(readings, finished, error)
 			}

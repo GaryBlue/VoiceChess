@@ -1,4 +1,5 @@
 import AVFoundation
+import os
 
 enum Earcon {
 	case speechCaptured, moveConfirmation, pieceMoved, pawnMoved, queenOrKingMoved, pieceCaptured, castling
@@ -18,7 +19,7 @@ enum Earcon {
 	private var speechPlayer: AVAudioPlayer?
 	private var speechTask: Task<Void, Never>?
 	private var readoutPauseTask: Task<Void, Never>?
-	var onSpeechFinished: (() -> Void)?
+	var onSpeechFinished: (@MainActor @Sendable () -> Void)?
 	
 	override init() {
 		super.init()
@@ -60,7 +61,7 @@ enum Earcon {
 		}
 	}
 
-	func playEarcon(_ cue: Earcon, onFinished: (() -> Void)? = nil) {
+	func playEarcon(_ cue: Earcon, onFinished: (@MainActor @Sendable () -> Void)? = nil) {
 		let previous = earconTask
 		earconGeneration += 1
 		let generation = earconGeneration
@@ -83,7 +84,7 @@ enum Earcon {
 			} catch is CancellationError {
 				// A new listening turn or background transition stopped this cue.
 			} catch {
-				print("Unable to play earcon: \(error.localizedDescription)")
+				VoiceChessLog.audio.error("Unable to play earcon: \(error.localizedDescription, privacy: .public)")
 			}
 			guard generation == earconGeneration else { return }
 			earconPlayer = nil
@@ -140,7 +141,7 @@ enum Earcon {
 			} catch is CancellationError {
 				return
 			} catch {
-				print("Unable to activate speech playback: \(error.localizedDescription)")
+				VoiceChessLog.audio.error("Unable to activate speech playback: \(error.localizedDescription, privacy: .public)")
 			}
 			guard generation == speechGeneration else { return }
 			let utterance = AVSpeechUtterance(string: uppercasedChessSquares(in: text))
@@ -167,7 +168,7 @@ enum Earcon {
 			} catch {
 				guard !Task.isCancelled else { return }
 				speechPlayer = nil
-				print("Unable to play rendered speech: \(error.localizedDescription)")
+				VoiceChessLog.audio.error("Unable to play rendered speech: \(error.localizedDescription, privacy: .public)")
 				// Some installed voices may only support direct speech playback.
 				let fallback = utterance.copy() as! AVSpeechUtterance
 				fallbackUtteranceID = ObjectIdentifier(fallback)
@@ -286,9 +287,6 @@ enum Earcon {
 		return await withCheckedContinuation { continuation in
 			DispatchQueue.global(qos: .userInitiated).async {
 				let matching = AVSpeechSynthesisVoice.speechVoices().filter { $0.language == language }
-				//for i in 0..<matching.count {
-				//	print("Voice \(i): \(matching[i].name) \(matching[i].quality) \(matching[i].description)")
-				//}
 				let best = matching.max {
 					(qualityRank[$0.quality] ?? 0) < (qualityRank[$1.quality] ?? 0)
 				}
@@ -354,10 +352,10 @@ private actor ListeningBeep {
 			beepPlayer = player
 			guard !Task.isCancelled else { return }
 			if !player.play() {
-				print("Unable to start the listening beep.")
+				VoiceChessLog.audio.error("Unable to start the listening beep.")
 			}
 		} catch {
-			print("Unable to play listening beep: \(error.localizedDescription)")
+			VoiceChessLog.audio.error("Unable to play listening beep: \(error.localizedDescription, privacy: .public)")
 		}
 	}
 

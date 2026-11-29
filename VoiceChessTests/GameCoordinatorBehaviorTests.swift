@@ -1,0 +1,81 @@
+import XCTest
+@testable import VoiceChess
+
+@MainActor
+final class GameCoordinatorBehaviorTests: XCTestCase {
+	private func makeCoordinator()
+		-> (GameCoordinator, FakeSpeechService, FakeAudioOutput, InMemorySessionStore, FakeSettings) {
+		let speech = FakeSpeechService()
+		let audio = FakeAudioOutput()
+		let store = InMemorySessionStore()
+		let settings = FakeSettings()
+		let coordinator = GameCoordinator(
+			speechManager: speech,
+			synthesizer: audio,
+			sessionStore: store,
+			settings: settings
+		)
+		return (coordinator, speech, audio, store, settings)
+	}
+
+	func testSettingsChangesAreAppliedToServicesAndAnnounced() {
+		let (coordinator, speech, audio, _, settings) = makeCoordinator()
+
+		coordinator.setOfflineOnly(true)
+		check(settings.offlineOnly)
+		check(speech.offlineOnly)
+		check(audio.spoken.last?.localizedCaseInsensitiveContains("offline-only speech recognition is on") == true)
+
+		coordinator.setAssistLevel(.none)
+		check(settings.assistLevel == .none)
+		check(coordinator.assistLevel == .none)
+		check(audio.spoken.last?.contains("Assist level is None") == true)
+	}
+
+	func testStopForBackgroundStopsServicesAndResetsListeningState() {
+		let (coordinator, speech, audio, _, _) = makeCoordinator()
+		coordinator.currentState = .listening
+
+		coordinator.stopForBackground()
+
+		check(speech.stopCount == 1)
+		check(audio.stopCount == 1)
+		check(coordinator.currentState == .waitingForPlayer)
+		check(coordinator.stateHistory.contains(.listening))
+	}
+
+	func testCancelRecordingIsIgnoredOutsideListening() {
+		let (coordinator, speech, _, _, _) = makeCoordinator()
+		coordinator.transcript = "pawn to E four"
+
+		coordinator.cancelRecording()
+
+		check(coordinator.transcript == "pawn to E four")
+		check(speech.stopCount == 0)
+	}
+
+	func testCancelRecordingClearsTranscriptAndStopsCapture() {
+		let (coordinator, speech, _, _, _) = makeCoordinator()
+		coordinator.currentState = .listening
+		coordinator.transcript = "pawn to E four"
+
+		coordinator.cancelRecording()
+
+		check(coordinator.transcript.isEmpty)
+		check(coordinator.currentState == .waitingForPlayer)
+		check(speech.stopCount == 1)
+	}
+
+	func testSpeechFinishedStartsTheNextListeningTurn() async {
+		let (coordinator, speech, audio, _, _) = makeCoordinator()
+		coordinator.currentState = .speakingResponse("Hello.")
+
+		audio.finishSpeech()
+		await Task.yield()
+
+		check(speech.startCalls.count == 1)
+		check(speech.startCalls.first?.contains("open settings") == true)
+		check(coordinator.currentState == .listening)
+		check(audio.beepCount == 1)
+	}
+}

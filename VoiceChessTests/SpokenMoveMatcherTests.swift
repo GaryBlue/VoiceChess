@@ -1,0 +1,93 @@
+import XCTest
+@testable import VoiceChess
+
+// From the repository root:
+// swiftc VoiceChess/{MoveParser,SpokenMoveMatcher}.swift Tests/SpokenMoveMatcherChecks.swift -o /tmp/check-spoken-moves && /tmp/check-spoken-moves
+import Foundation
+
+
+@MainActor
+final class SpokenMoveMatcherTests: XCTestCase {
+	func testChecks() {
+		let url = repositoryFile("VoiceChess", "Resources", "cmudict.txt")
+		let matcher = SpokenMoveMatcher(dictionaryURL: url)
+		let moves = [
+			SpokenMoveCandidate(uci: "a1a5", piece: "rook", captures: false),
+			SpokenMoveCandidate(uci: "a1a4", piece: "rook", captures: false),
+			SpokenMoveCandidate(uci: "b1c3", piece: "knight", captures: false),
+			SpokenMoveCandidate(uci: "c1g5", piece: "bishop", captures: false),
+			SpokenMoveCandidate(uci: "d1d5", piece: "queen", captures: true),
+			SpokenMoveCandidate(uci: "e2e4", piece: "pawn", captures: false)
+		]
+		let examples = [
+			("boot two-eighty-five", "a1a5"), ("boot 285", "a1a5"),
+			("root to ay four", "a1a4"), ("nite too see three", "b1c3"),
+			("fish up to gee five", "c1g5"), ("clean takes dee five", "d1d5"),
+			("prawn two ee four", "e2e4")
+		]
+		for (text, expected) in examples {
+			let scores = matcher.scores(for: text, candidates: moves)
+			check(scores.min { $0.value < $1.value }?.key == expected, "\(text): \(scores)")
+		}
+		for (text, san) in [("Castle king side.", "O-O"), ("castle kingside", "O-O"),
+							("castle queen side", "O-O-O"), ("castle queen's side", "O-O-O")] {
+			check(MoveParser.completeLegacySAN(text) == san, text)
+		}
+		let kingside = SpokenMoveCandidate(uci: "e1g1", piece: "King", captures: false)
+		check(matcher.scores(for: "castle king sighed", candidates: [kingside])["e1g1"] == 0)
+		let uncertain = matcher.scores(for: "boot two-eighty-five", candidates: moves)["a1a5"]!
+		check(uncertain > SpokenMoveMatcher.automaticCost)
+		let exact = matcher.scores(for: "rook to A5", candidates: moves)["a1a5"]!
+		check(exact + SpokenMoveMatcher.alternativeCost < uncertain)
+
+		let britishDictionary = repositoryFile("Tests", "Fixtures", "britfone.csv")
+		let d4 = SpokenMoveCandidate(uci: "d2d4", piece: "pawn", captures: false)
+		let a4 = SpokenMoveCandidate(uci: "a2a4", piece: "pawn", captures: false)
+		let qe2 = SpokenMoveCandidate(uci: "d1e2", piece: "queen", captures: false)
+		check(matcher.scores(for: "hint", candidates: [qe2]).isEmpty)
+		check(matcher.scores(for: "four", candidates: [d4]).isEmpty)
+		guard let a4Score = matcher.scores(for: "I fall", candidates: [a4])["a2a4"] else {
+			preconditionFailure("Expected an adjacent AY sound and rank to qualify for A4 confirmation.")
+		}
+		check(a4Score > SpokenMoveMatcher.automaticCost)
+		check(matcher.scores(for: "I bought four", candidates: [a4]).isEmpty)
+		guard let defaultScore = matcher.scores(for: "default", candidates: moves + [d4])["d2d4"] else {
+			preconditionFailure("Expected default to match D4 for confirmation.")
+		}
+		check(defaultScore == 0.8 && defaultScore > SpokenMoveMatcher.automaticCost)
+		guard let connectorScore = matcher.scores(for: "pawn to default please", candidates: [d4])["d2d4"] else {
+			preconditionFailure("Expected a move phrase with a connector to qualify for confirmation.")
+		}
+		check(connectorScore > 0.56 && connectorScore > SpokenMoveMatcher.automaticCost)
+		check(matcher.closestPhrase(to: "default", candidates: ["d4"], maximumCost: 0.6) { [$0] } == nil)
+		for localeIdentifier in ["en_GB", "en-GB"] {
+			let british = SpokenMoveMatcher(dictionaryURL: url, localeIdentifier: localeIdentifier,
+											britishDictionaryURL: britishDictionary)
+			check(british.closestPhrase(to: "default", candidates: ["d4"], maximumCost: 0.6) { [$0] } == "d4")
+			guard let shortPhraseScore = british.scores(for: "default", candidates: [d4])["d2d4"] else {
+				preconditionFailure("Expected the four-phoneme UK D4 to qualify for confirmation.")
+			}
+			check(shortPhraseScore == 0.5 && shortPhraseScore > SpokenMoveMatcher.automaticCost)
+			check(british.scores(for: "d4", candidates: [d4])["d2d4"] == 0)
+		}
+		check(!SpokenMoveMatcher.usesBritishPronunciations(for: "en_US"))
+
+		let secondRook = SpokenMoveCandidate(uci: "h5a5", piece: "rook", captures: false)
+		let ambiguous = matcher.scores(for: "boot two-eighty-five", candidates: moves + [secondRook])
+		check(ambiguous["a1a5"] == ambiguous["h5a5"])
+		for text in ["buy me five coffees", "buy me five", "look at five", "take five", "turn off the light", "good morning"] {
+			check(matcher.scores(for: text, candidates: moves).values.allSatisfy {
+				$0 > SpokenMoveMatcher.automaticCost
+			}, text)
+		}
+		let colours = ["black", "white"]
+		check(matcher.closestWord(to: "back", candidates: colours) { [$0] } == "black")
+		check(matcher.closestWord(to: "wide", candidates: colours) { [$0] } == "white")
+		let pieces = ["pawn", "knight", "bishop", "rook", "queen", "king"]
+		check(matcher.closestWord(to: "nights", candidates: pieces) { [$0, $0 + "s"] } == "knight")
+		check(matcher.closestWord(to: "prawns", candidates: pieces) { [$0, $0 + "s"] } == "pawn")
+		check(matcher.closestWord(to: "unrelated", candidates: pieces) { [$0, $0 + "s"] } == nil)
+		check(matcher.closestWord(to: "night", candidates: ["knight", "nite"]) { [$0] } == nil)
+		print("Spoken move matching checks passed.")
+	}
+}

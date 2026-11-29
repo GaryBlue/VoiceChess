@@ -1,5 +1,6 @@
 import Foundation
 import ChessKit
+import os
 
 extension AssistSetting {
 	func resolved(for difficulty: ChessDifficulty) -> AssistanceLevel {
@@ -953,14 +954,14 @@ extension ChessEngineManager {
 		}
 		let ranked = costs.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value < $1.value }
 		guard let best = ranked.first else {
-			print("[PARSER] Couldn't parse '\(readings.first ?? "none")'")
+			VoiceChessLog.engine.debug("Couldn't parse '\(readings.first ?? "none", privacy: .public)'")
 			if let first = readings.first, let san = MoveParser.completeLegacySAN(first) { return .illegal(san) }
 			return .unheard
 		}
 		let uci = best.key
 		let start = Square(String(uci.prefix(2)))
 		guard let piece = board.position.piece(at: start), let san = sanForUCIMove(uci) else { return .unheard }
-		print("[PARSER] Parsed '\(readings.first ?? "none")' as '\(san)' with error \(String(format:"%.03f", best.value))")
+		VoiceChessLog.engine.debug("Parsed '\(readings.first ?? "none", privacy: .public)' as '\(san, privacy: .public)' with error \(String(format: "%.03f", best.value), privacy: .public)")
 		let tiedOrigins = ranked.filter {
 			$0.value == best.value && $0.key.dropFirst(2) == uci.dropFirst(2)
 				&& board.position.piece(at: Square(String($0.key.prefix(2))))?.kind == piece.kind
