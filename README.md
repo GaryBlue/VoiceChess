@@ -1,4 +1,4 @@
-# Voice Chess
+# VoiceBoard
 
 A voice-controlled game app for Apple platforms. Chess is played by speaking moves; the app also includes checkers, hangman, Connect Four, and a Scrabble-style crossword game. Spoken feedback, earcons, board readouts, and command discovery make the games usable without looking at the screen.
 

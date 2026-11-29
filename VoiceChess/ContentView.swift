@@ -16,7 +16,7 @@ struct ContentView: View {
 
 	private var titleView: some View {
 		HStack(alignment: .firstTextBaseline, spacing: 6) {
-			Text("Voice Chess")
+			Text("VoiceBoard")
 				.font(.headline.weight(.semibold))
 			Text("·")
 				.font(.headline)
@@ -28,7 +28,7 @@ struct ContentView: View {
 		.lineLimit(1)
 		.minimumScaleFactor(0.85)
 		.accessibilityElement(children: .combine)
-		.accessibilityLabel("Voice Chess, \(gameType)")
+		.accessibilityLabel("VoiceBoard, \(gameType)")
 	}
 
 	private var isListening: Bool {
@@ -132,7 +132,7 @@ struct ContentView: View {
 	}
 
 	private var sessionTitle: String {
-		coordinator.voiceGame?.choice.rawValue ?? "Voice Chess"
+		coordinator.voiceGame?.choice.rawValue ?? "Chess"
 	}
 
 	private var sessionDetail: String {
