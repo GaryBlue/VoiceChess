@@ -42,7 +42,7 @@ import os
 		case .playback:
 			try session.setCategory(.playback, mode: .spokenAudio)
 		}
-		guard try await session.activate(options: []) else { throw SessionActivationError() }
+		try session.setActive(true, options: [])
 	}
 	#endif
 
@@ -55,15 +55,11 @@ import os
 			_ = await previous?.result
 			#if os(iOS) || os(visionOS)
 			do {
-				_ = try await AVAudioSession.sharedInstance().deactivate(options: [.notifyOthersOnDeactivation])
+				try AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
 			} catch {
 				VoiceBoardLog.audio.error("Unable to deactivate audio session: \(error.localizedDescription, privacy: .public)")
 			}
 			#endif
 		}
 	}
-}
-
-private struct SessionActivationError: LocalizedError {
-	var errorDescription: String? { "The audio session could not be activated." }
 }

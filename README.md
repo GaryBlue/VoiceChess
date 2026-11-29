@@ -6,7 +6,7 @@ A voice-controlled game app for Apple platforms. Chess is played by speaking mov
 
 - Xcode 27 or later (the project uses the JSON `.xcproj` format)
 - Swift 6 toolchain
-- iOS 27 / macOS 27 / visionOS 27 deployment targets
+- iOS 26 / macOS 26 / visionOS 26 deployment targets (`SpeechTranscriber` baseline; the legacy `SFSpeechRecognizer` path covers unsupported devices)
 
 ## Building and testing
 
@@ -58,7 +58,7 @@ See `Tests/SpeechComparison.md` for comparing `SFSpeechRecognizer` with `SpeechT
 
 | Platform | Target | Minimum check | Coverage |
 |---|---|---|---|
-| macOS | Apple Silicon, macOS 27+ | `xcodebuild test`, launch smoke test | CI + local |
+| macOS | Apple Silicon or Intel, macOS 26+ | `xcodebuild test`, launch smoke test | CI + local |
 | iOS Simulator | arm64 iPhone/iPad | Build, launch, speech permission flow, smoke-test all five games | Local; CI TBD |
 | iOS device | Physical iPhone/iPad | Microphone and speech recognition, audio-session/earcon behaviour, offline-only speech, large-resource load, save/restore | Manual |
 | visionOS / xrOS | Simulator and device, if shipping that target | Build, UI smoke test, speech/audio checks | Manual/TBD |

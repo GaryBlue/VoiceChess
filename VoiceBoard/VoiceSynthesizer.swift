@@ -1,4 +1,4 @@
-import AVFoundation
+@preconcurrency import AVFoundation
 import os
 
 enum Earcon {
@@ -150,13 +150,13 @@ enum Earcon {
 			guard !Task.isCancelled else { return }
 			utterance.rate = rate
 			do {
-				let (buffers, continuation) = AsyncStream<AVReadOnlyAudioPCMBuffer>.makeStream()
+				let (buffers, continuation) = AsyncStream<CopiedAudioBuffer>.makeStream()
 				synthesizer.write(utterance) { @Sendable buffer in
-					guard let pcm = buffer as? AVAudioPCMBuffer, pcm.frameLength > 0 else {
+					guard let copied = CopiedAudioBuffer(buffer), copied.frameLength > 0 else {
 						continuation.finish()
 						return
 					}
-					continuation.yield(AVReadOnlyAudioPCMBuffer(copying: pcm))
+					continuation.yield(copied)
 				}
 				let player = try await Self.renderedPlayer(from: buffers)
 				try Task.checkCancellation()
@@ -242,7 +242,7 @@ enum Earcon {
 		withUnsafeBytes(of: &littleEndianValue) { data.append(contentsOf: $0) }
 	}
 
-	@concurrent private static func renderedPlayer(from buffers: AsyncStream<AVReadOnlyAudioPCMBuffer>) async throws -> sending AVAudioPlayer {
+	@concurrent private static func renderedPlayer(from buffers: AsyncStream<CopiedAudioBuffer>) async throws -> sending AVAudioPlayer {
 		let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".caf")
 		defer { try? FileManager.default.removeItem(at: url) }
 		var file: AVAudioFile?
@@ -253,7 +253,7 @@ enum Earcon {
 				file = try AVAudioFile(forWriting: url, settings: format.settings,
 									   commonFormat: format.commonFormat, interleaved: format.isInterleaved)
 			}
-			try file?.write(from: buffer)
+			try file?.write(from: buffer.buffer)
 		}
 		try Task.checkCancellation()
 		guard let output = file, output.length > 0 else { throw SpeechPlaybackError() }

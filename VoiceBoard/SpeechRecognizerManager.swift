@@ -1,6 +1,6 @@
 import Foundation
 import Speech
-import AVFoundation
+@preconcurrency import AVFoundation
 import Accelerate
 import os
 
@@ -177,11 +177,11 @@ final class SpeechRecognizerManager {
 			}
 		}
 
-		try input.installAudioTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] audio, _ in
-			guard audio.frameLength > 0 else { return }
+		input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] audio, _ in
+			guard let copied = CopiedAudioBuffer(audio), copied.frameLength > 0 else { return }
 			DispatchQueue.main.async {
 				guard let self, self.activeCaptureID == captureID, self.engine != nil else { return }
-				let buffer = AVAudioPCMBuffer(copying: audio)
+				let buffer = copied.buffer
 				if let channels = buffer.floatChannelData {
 					var rms: Float = 0
 					for channel in 0..<Int(buffer.format.channelCount) {
