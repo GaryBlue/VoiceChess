@@ -1,9 +1,16 @@
 import AVFoundation
 
+enum Earcon {
+	case speechCaptured, moveConfirmation, pieceMoved, pawnMoved, queenOrKingMoved, pieceCaptured, castling
+}
+
 @MainActor final class VoiceSynthesizer: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegate {
 	private let synthesizer = AVSpeechSynthesizer()
 	private let listeningBeep = ListeningBeep()
 	private var beepTask: Task<Void, Never>?
+	private var earconTask: Task<Void, Never>?
+	private var earconPlayer: AVAudioPlayer?
+	private var earconGeneration = 0
 	private var readoutSegments: [String] = []
 	private var readoutActive = false
 	private var speechGeneration = 0
@@ -23,7 +30,18 @@ import AVFoundation
 	}
 	
 	func stopSpeaking() {
+		stopSpeaking(preservingEarcons: false)
+	}
+
+	private func stopSpeaking(preservingEarcons: Bool) {
 		beepTask?.cancel()
+		if !preservingEarcons {
+			earconGeneration += 1
+			earconTask?.cancel()
+			earconTask = nil
+			earconPlayer?.stop()
+			earconPlayer = nil
+		}
 		readoutPauseTask?.cancel()
 		readoutPauseTask = nil
 		speechGeneration += 1
@@ -37,7 +55,42 @@ import AVFoundation
 		if synthesizer.isSpeaking {
 			synthesizer.stopSpeaking(at: .immediate)
 		}
-		AudioSessionManager.shared.end(.playback)
+		if !preservingEarcons || earconTask == nil {
+			AudioSessionManager.shared.end(.playback)
+		}
+	}
+
+	func playEarcon(_ cue: Earcon, onFinished: (() -> Void)? = nil) {
+		let previous = earconTask
+		earconGeneration += 1
+		let generation = earconGeneration
+		earconTask = Task { @MainActor in
+			await previous?.value
+			guard !Task.isCancelled else { return }
+			do {
+				try await AudioSessionManager.shared.activate(.playback)
+				try Task.checkCancellation()
+				let sounds: [Earcon] = cue == .castling ? [.queenOrKingMoved, .pieceMoved] : [cue]
+				for (index, sound) in sounds.enumerated() {
+					if index > 0 { try await Task.sleep(for: .milliseconds(80)) }
+					try Task.checkCancellation()
+					let player = try Self.makeEarconPlayer(sound)
+					player.volume = 0.55
+					guard player.prepareToPlay(), player.play() else { throw SpeechPlaybackError() }
+					earconPlayer = player
+					try await Task.sleep(for: .seconds(player.duration / Double(player.rate)))
+				}
+			} catch is CancellationError {
+				// A new listening turn or background transition stopped this cue.
+			} catch {
+				print("Unable to play earcon: \(error.localizedDescription)")
+			}
+			guard generation == earconGeneration else { return }
+			earconPlayer = nil
+			earconTask = nil
+			if speechTask == nil { AudioSessionManager.shared.end(.playback) }
+			onFinished?()
+		}
 	}
 	
 	func playListeningBeep() {
@@ -50,7 +103,7 @@ import AVFoundation
 	}
 
 	func speakReadout(_ text: String) {
-		stopSpeaking()
+		stopSpeaking(preservingEarcons: true)
 		let segments = text.split(separator: ".")
 			.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
 			.filter { !$0.isEmpty }
@@ -63,7 +116,7 @@ import AVFoundation
 	}
 
 	private func speak(_ text: String, rate: Float) {
-		stopSpeaking()
+		stopSpeaking(preservingEarcons: true)
 		speakUtterance(text, rate: rate)
 	}
 
@@ -76,7 +129,9 @@ import AVFoundation
 
 	private func speakUtterance(_ text: String, rate: Float, activateSession: Bool = true) {
 		let generation = speechGeneration
+		let precedingEarcon = earconTask
 		speechTask = Task { @MainActor in
+			await precedingEarcon?.value
 			guard generation == speechGeneration else { return }
 			do {
 				if activateSession {
@@ -120,6 +175,70 @@ import AVFoundation
 			}
 			speechTask = nil
 		}
+	}
+
+	private static func makeEarconPlayer(_ cue: Earcon) throws -> AVAudioPlayer {
+		switch cue {
+		case .speechCaptured:
+			return try AVAudioPlayer(data: earconWaveform(duration: 0.095) { time in
+				let attack = min(1, time / 0.005)
+				return sin(2 * .pi * 660 * time) * attack * exp(-time * 22) * 0.32
+			})
+		case .moveConfirmation:
+			return try AVAudioPlayer(data: earconWaveform(duration: 0.18) { time in
+				let secondNote = time >= 0.09
+				let noteTime = secondNote ? time - 0.09 : time
+				let frequency = secondNote ? 880.0 : 660.0
+				return sin(2 * .pi * frequency * noteTime) * min(1, noteTime / 0.004) * exp(-noteTime * 27) * 0.28
+			})
+		case .pieceMoved, .pawnMoved, .queenOrKingMoved, .pieceCaptured, .castling:
+			let name = cue == .pieceCaptured ? "Take" : "Thunk"
+			guard let url = Bundle.main.url(forResource: name, withExtension: "aiff") else {
+				throw CocoaError(.fileNoSuchFile, userInfo: [NSFilePathErrorKey: "\(name).aiff"])
+			}
+			let player = try AVAudioPlayer(contentsOf: url)
+			switch cue {
+			case .pawnMoved:
+				player.enableRate = true
+				player.rate = 1.08
+			case .queenOrKingMoved, .castling:
+				player.enableRate = true
+				player.rate = 0.92
+			default: break
+			}
+			return player
+		}
+	}
+
+	private static func earconWaveform(duration: Double, sample: (Double) -> Double) -> Data {
+		let sampleRate = 44_100
+		let frameCount = Int(Double(sampleRate) * duration)
+		var samples = [Int16]()
+		samples.reserveCapacity(frameCount)
+		for frame in 0..<frameCount {
+			let sound = sample(Double(frame) / Double(sampleRate))
+			samples.append(Int16(max(-1, min(1, sound)) * Double(Int16.max)))
+		}
+		var data = Data()
+		data.append(contentsOf: [0x52, 0x49, 0x46, 0x46])
+		appendWaveInteger(UInt32(36 + frameCount * 2), to: &data)
+		data.append(contentsOf: [0x57, 0x41, 0x56, 0x45, 0x66, 0x6d, 0x74, 0x20])
+		appendWaveInteger(UInt32(16), to: &data)
+		appendWaveInteger(UInt16(1), to: &data)
+		appendWaveInteger(UInt16(1), to: &data)
+		appendWaveInteger(UInt32(sampleRate), to: &data)
+		appendWaveInteger(UInt32(sampleRate * 2), to: &data)
+		appendWaveInteger(UInt16(2), to: &data)
+		appendWaveInteger(UInt16(16), to: &data)
+		data.append(contentsOf: [0x64, 0x61, 0x74, 0x61])
+		appendWaveInteger(UInt32(frameCount * 2), to: &data)
+		for sample in samples { appendWaveInteger(sample, to: &data) }
+		return data
+	}
+
+	private static func appendWaveInteger<T: FixedWidthInteger>(_ value: T, to data: inout Data) {
+		var littleEndianValue = value.littleEndian
+		withUnsafeBytes(of: &littleEndianValue) { data.append(contentsOf: $0) }
 	}
 
 	@concurrent private static func renderedPlayer(from buffers: AsyncStream<AVReadOnlyAudioPCMBuffer>) async throws -> sending AVAudioPlayer {

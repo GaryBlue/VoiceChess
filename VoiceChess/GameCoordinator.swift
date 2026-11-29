@@ -2,6 +2,22 @@ import Foundation
 import Combine
 import ChessKit
 
+private extension Move {
+	var earcon: Earcon {
+		if case .capture = result { return .pieceCaptured }
+		if case .castle = result { return .castling }
+		switch piece.kind {
+		case .pawn: return .pawnMoved
+		case .queen, .king: return .queenOrKingMoved
+		default: return .pieceMoved
+		}
+	}
+}
+
+private extension CheckersGame.Move {
+	var earcon: Earcon { captures.isEmpty ? .pieceMoved : .pieceCaptured }
+}
+
 enum PlayerColorChoice: String, Codable {
 	case white = "White"
 	case black = "Black"
@@ -14,14 +30,6 @@ enum PlayerColorChoice: String, Codable {
 		case .random: nil
 		}
 	}
-}
-
-enum GameChoice: String, CaseIterable, Identifiable, Codable {
-	case white = "White"
-	case black = "Black"
-	case random = "Random"
-	case puzzle = "Puzzle"
-	var id: String { rawValue }
 }
 
 enum PuzzleMateChoice: String, CaseIterable, Identifiable, Codable {
@@ -39,10 +47,20 @@ enum PuzzleMateChoice: String, CaseIterable, Identifiable, Codable {
 }
 
 private enum GameSetupStage {
-	case color
-	case difficulty
+	case game
+	case chessMode
+	case chessDifficulty
+	case voiceGameDifficulty
 	case puzzleMate
 	case confirmation
+}
+
+private enum SetupGame {
+	case chess
+	case checkers
+	case hangman
+	case connectFour
+	case crossword
 }
 
 private enum BoardReadPurpose {
@@ -57,9 +75,21 @@ private enum SessionConfirmation {
 	var prompt: String {
 		switch self {
 		case .restart:
-			"Start a new game and end this session? Say yes or no."
+			"After the beep, say play again for the same settings, new game type, or back to game."
 		case .revert(let number):
 			"Revert to move \(number) and discard the later moves? Say yes or no."
+		}
+	}
+}
+
+private enum RestartChoice: CaseIterable, Hashable {
+	case playAgain, newGameType, backToGame
+
+	var phrases: [String] {
+		switch self {
+		case .playAgain: ["play again", "another game", "rematch", "play it again", "play another game", "let's play again"]
+		case .newGameType: ["new game type"]
+		case .backToGame: ["back to game", "keep playing"]
 		}
 	}
 }
@@ -94,21 +124,108 @@ enum GameState {
 }
 
 final class GameCoordinator: ObservableObject {
+	@Published private(set) var settingsPresented = false
+	@Published private(set) var offlineOnly = AppSettings.shared.offlineOnly
+	@Published private(set) var assistLevel = AppSettings.shared.assistLevel
+	var effectiveAssistance: AssistanceLevel { assistLevel.resolved(for: selectedDifficulty) }
+
+	func setAssistLevel(_ level: AssistSetting) {
+		stopForBackground()
+		AppSettings.shared.assistLevel = level
+		assistLevel = level
+		if pendingDangerAnnouncement != nil {
+			pendingDangerAnnouncement = currentDangers().first { !announcedDangerSquares.contains($0.square) }
+		}
+		speakSettings(detail: level.explanation)
+	}
+	private var stateBeforeSettings: GameState?
+
+	var canOpenSettings: Bool {
+		switch currentState {
+		case .thinking, .processingPlayerMove, .recoveringAudio: false
+		default: true
+		}
+	}
+
+	func openSettings() {
+		guard !settingsPresented else { speakSettings(); return }
+		stateBeforeSettings = currentState
+		stopForBackground()
+		settingsPresented = true
+		speakSettings()
+	}
+
+	func setOfflineOnly(_ enabled: Bool) {
+		stopForBackground()
+		AppSettings.shared.offlineOnly = enabled
+		offlineOnly = enabled
+		speechManager.offlineOnly = enabled
+		speakSettings()
+	}
+
+	func closeSettings() {
+		guard settingsPresented else { return }
+		stopForBackground()
+		settingsPresented = false
+		currentState = .waitingForPlayer
+		shouldResumeListeningAfterBackground = true
+		let previous = stateBeforeSettings
+		stateBeforeSettings = nil
+		if let confirmation = pendingSessionConfirmation {
+			askForSessionConfirmation(confirmation)
+		} else if let moveQuestion {
+			askMoveQuestion(moveQuestion.question, moveQuestion.prompt)
+		} else if case .speakingResponse(let message) = previous {
+			currentState = .speakingResponse(message)
+			synthesizer.speak(message)
+		} else {
+			resumeAfterForeground()
+		}
+	}
+
+	private func speakSettings(detail: String? = nil) {
+		let message = "Settings. Offline-only speech recognition is \(offlineOnly ? "on" : "off"). Assist level is \(assistLevel.title). Say assist auto, assist full, assist some, assist none, assist help, offline only on, offline only off, or back to game. \(detail ?? "")"
+		currentState = .speakingResponse(message)
+		synthesizer.speak(message)
+	}
+
+	private func isSettingsCommand(_ text: String) -> Bool {
+		["settings", "open settings", "show settings"].contains(normalizedCommand(text))
+	}
+
+	private func handleSettingsCommand(_ text: String) {
+		let phrase = normalizedCommand(text)
+		if let level = AssistSetting.allCases.first(where: {
+			["assist \($0.rawValue)", "assist level \($0.rawValue)", "assistance \($0.rawValue)", $0.rawValue].contains(phrase)
+		}) { setAssistLevel(level); return }
+		if ["assist help", "assistance help", "help"].contains(phrase) {
+			speakSettings(detail: AssistSetting.allCases.map { "\($0.title). \($0.explanation)" }.joined(separator: " "))
+			return
+		}
+		switch phrase {
+		case "offline only on", "turn offline only on", "enable offline only": setOfflineOnly(true)
+		case "offline only off", "turn offline only off", "disable offline only": setOfflineOnly(false)
+		case "done", "back", "back to game", "close settings", "cancel": closeSettings()
+		default: speakSettings()
+		}
+	}
+
 	@Published var currentState: GameState = .waitingForPlayer
 	@Published var moveHistory: [String] = []
 	@Published private(set) var gameStarted = false
+	@Published private(set) var voiceGame: VoiceGame?
 	@Published var selectedGameChoice: GameChoice = .white
 	@Published var selectedDifficulty: ChessDifficulty = .one
 	@Published var selectedPuzzleMate: PuzzleMateChoice = .one
+	private var selectedVoiceGameDifficulty: VoiceGameDifficulty = .normal
 	@Published private(set) var setupMessage = ""
 	private var setupListeningStarted = false
-	private var setupStage: GameSetupStage = .color
-	private var setupColorChosen = false
-	private var setupDifficultyChosen = false
+	private var setupStage: GameSetupStage = .game
 	private var pendingSessionConfirmation: SessionConfirmation?
 	private var playerColor: PlayerColorChoice = .white
 	@Published private(set) var lastComputerAnnouncement: String?
 	private var lastMoveAnnouncement: String?
+	private var lastHintAnnouncement: String?
 	
 	@Published var transcript = ""
 	private var alternativeTranscripts: [String] = []
@@ -116,10 +233,34 @@ final class GameCoordinator: ObservableObject {
 		case confirm(String)
 		case origin([String])
 	}
-	private var moveQuestion: MoveQuestion?
+	private static let affirmativeMoveReplies: Set<String> = ["yes", "yeah", "yep", "correct"]
+	private static let negativeMoveReplies: Set<String> = ["no", "nope", "cancel"]
+	private var moveQuestion: (question: MoveQuestion, prompt: String)?
 	@Published private(set) var inputLevel: Float = 0
 	private var peakDecibels: Float?
 	var microphoneName: String { speechManager.microphoneName }
+	var recognitionBackendName: String? { speechManager.backend?.rawValue }
+	private var contextualStrings: [String] {
+		["settings", "open settings"] + gameContextualStrings
+	}
+	private var gameContextualStrings: [String] {
+		if settingsPresented { return ["assist auto", "assist full", "assist some", "assist none", "assist help", "offline only on", "offline only off", "back to game", "close settings", "repeat", "done"] }
+		if case .restart = pendingSessionConfirmation { return RestartChoice.allCases.flatMap(\.phrases) }
+		if let voiceGame { return ["restart"] + voiceGame.contextualStrings }
+		if moveQuestion != nil {
+			return ["yes", "no", "repeat", "cancel", "restart"] + engine.speechContextualStrings
+		}
+		if gameStarted { return ["restart"] + engine.speechContextualStrings }
+		let currentChoices: [String] = switch setupStage {
+		case .game: []
+		case .chessMode: ["white", "black", "random", "puzzle"]
+		case .chessDifficulty: ChessDifficulty.allCases.map { "level \($0.rawValue)" }
+		case .voiceGameDifficulty: VoiceGameDifficulty.allCases.map(\.rawValue)
+		case .puzzleMate: ["mate in one", "mate in two", "mate in three"]
+		case .confirmation: ["yes", "no", "start"]
+		}
+		return ["chess", "checkers", "draughts", "hangman", "connect four", "connect 4", "crossword", "help", "repeat", "back", "new game"] + currentChoices
+	}
 
 	private func unheardMoveMessage(_ error: Error? = nil) -> String {
 		let microphoneName = self.microphoneName
@@ -137,7 +278,14 @@ final class GameCoordinator: ObservableObject {
 		if peakDecibels < -55 {
 			return "Low input from \(microphoneName) (\(Int(peakDecibels.rounded())) dBFS). Compare with a Voice Memos recording."
 		}
-		return "\(microphoneName) picked up sound, but no words were recognized. Try saying “pawn to E four.”"
+		let example = switch voiceGame {
+		case .checkers: "C three to D four"
+		case .hangman: "letter A"
+		case .connectFour: "column four"
+		case .crossword: "play cat across from H eight"
+		case nil: "pawn to E four"
+		}
+		return "\(microphoneName) picked up sound, but no words were recognized. Try saying “\(example).”"
 	}
 
 	private var permissionTask: Task<Void, Never>?
@@ -146,6 +294,7 @@ final class GameCoordinator: ObservableObject {
 	private var transcriptStabilityTask: Task<Void, Never>?
 	private var stableTranscriptCandidate: String?
 	private var speechDetected = false
+	private var previousSampleAboveSpeechThreshold = false
 	private var latestDecibels: Float = -120
 	private var ambientNoiseSamples: [Float] = []
 	private var ambientNoiseLevel: Float = -60
@@ -154,7 +303,9 @@ final class GameCoordinator: ObservableObject {
 	private var initialSquareFileHint: String?
 	private var shouldResumeListeningAfterBackground = false
 	private var startGameAfterColorAnnouncement = false
-	private var pendingDangerAnnouncement: String?
+	private var pendingDangerAnnouncement: ChessEngineManager.ImmediateDanger?
+	private var announcedDangerSquares: Set<Square> = []
+	private var pendingAIMoveEarcon: Earcon?
 	private var boardReadRows: [String] = []
 	private var boardReadIndex = 0
 	private var boardReadActive = false
@@ -186,8 +337,24 @@ final class GameCoordinator: ObservableObject {
 		}
 	}
 
-	func startNewGame() {
+	private func startNewGame(replaying: Bool = false) {
 		guard !gameStarted else { return }
+		if selectedGameChoice == .crossword {
+			startVoiceGame(.crossword(CrosswordGame(difficulty: selectedVoiceGameDifficulty)))
+			return
+		}
+		if selectedGameChoice == .connectFour {
+			startVoiceGame(.connectFour(ConnectFourGame(difficulty: selectedVoiceGameDifficulty)))
+			return
+		}
+		if selectedGameChoice == .checkers {
+			startVoiceGame(.checkers(CheckersGame(difficulty: selectedVoiceGameDifficulty)))
+			return
+		}
+		if selectedGameChoice == .hangman {
+			startVoiceGame(.hangman(HangmanGame(difficulty: selectedVoiceGameDifficulty)))
+			return
+		}
 		if selectedGameChoice == .puzzle {
 			startPuzzleMode(mateIn: selectedPuzzleMate.mateCount)
 			return
@@ -197,8 +364,6 @@ final class GameCoordinator: ObservableObject {
 		startGameAfterColorAnnouncement = false
 		speechManager.stopListening()
 		setupListeningStarted = false
-		setupColorChosen = true
-		setupDifficultyChosen = true
 		gameStarted = true
 		if choseRandomColor {
 			playerColor = Bool.random() ? .white : .black
@@ -211,36 +376,41 @@ final class GameCoordinator: ObservableObject {
 		lastComputerAnnouncement = nil
 		lastMoveAnnouncement = nil
 		pendingDangerAnnouncement = nil
+		announcedDangerSquares = []
 		persistCheckpoint()
-		if playerColor == .white {
-			if choseRandomColor {
-				announceRandomlyChosenColor()
-			} else {
-				startPlayerTurn()
-			}
+		if replaying || choseRandomColor {
+			announceChessStart(replaying: replaying)
+		} else if playerColor == .white {
+			startPlayerTurn()
 		} else {
-			if choseRandomColor {
-				announceRandomlyChosenColor()
-			} else {
-				processAITurn(playerSan: nil)
-			}
+			processAITurn(playerSan: nil)
 		}
 	}
 
-	private func announceRandomlyChosenColor() {
-		let message = playerColor == .white
+	private func startVoiceGame(_ game: VoiceGame, history: [String] = [], restoring: Bool = false) {
+		clearPuzzleMode()
+		speechManager.stopListening()
+		voiceGame = game
+		selectedGameChoice = game.choice
+		selectedVoiceGameDifficulty = game.difficulty
+		setupListeningStarted = false
+		gameStarted = true
+		moveHistory = history
+		transcript = ""
+		persistCheckpoint()
+		if restoring, case .crossword(let crossword) = game {
+			announce("Crossword restored. " + crossword.resumePrompt)
+		} else {
+			announce(restoring ? "\(game.choice.rawValue) restored. \(game.instructions)" : game.introduction)
+		}
+	}
+
+	private func announceChessStart(replaying: Bool) {
+		let colorAnnouncement = playerColor == .white
 			? "You are playing White."
 			: "You are playing Black. I will move first."
 		startGameAfterColorAnnouncement = true
-		lastComputerAnnouncement = message
-		currentState = .speakingResponse(message)
-		synthesizer.speak(message)
-	}
-
-	func requestGameStartConfirmation() {
-		setupColorChosen = true
-		setupDifficultyChosen = true
-		askForGameConfirmation()
+		announce(replaying ? "Starting another game. \(colorAnnouncement)" : colorAnnouncement)
 	}
 
 	func beginVoiceSetup() {
@@ -248,19 +418,28 @@ final class GameCoordinator: ObservableObject {
 		setupListeningStarted = true
 		if !startupRestoreChecked {
 			startupRestoreChecked = true
-			if let snapshot = sessionStore.loadCheckpoint() {
+			if let snapshot = sessionStore.loadVoiceGameCheckpoint() {
+				if snapshot.game.result == nil {
+					startVoiceGame(snapshot.game, history: snapshot.history, restoring: true)
+					return
+				}
+				sessionStore.clearCheckpoint()
+			} else if let snapshot = sessionStore.loadCheckpoint() {
 				if restore(snapshot) { return }
 				sessionStore.clearCheckpoint()
 			}
 		}
-		askForSetupColor()
+		askForSetupGame()
 	}
 
-	private func askForSetupColor() {
-		setupStage = .color
-		setupMessage = "Which game would you like: white, black, random, or puzzle?"
-		currentState = .speakingResponse(setupMessage)
-		synthesizer.speak(setupMessage)
+	private func askForSetupGame() {
+		speakSetupPrompt("Choose a game. Say chess, checkers, hangman, connect four, or crossword.", stage: .game)
+	}
+
+	private func speakSetupPrompt(_ message: String, stage: GameSetupStage) {
+		setupStage = stage
+		setupMessage = message
+		announce(message)
 	}
 
 	private func askForSessionConfirmation(_ confirmation: SessionConfirmation) {
@@ -271,27 +450,73 @@ final class GameCoordinator: ObservableObject {
 	}
 
 	private func handleSessionConfirmation(_ confirmation: SessionConfirmation, reply text: String) {
-		switch normalizedCommand(text) {
-		case "yes", "yeah", "yep":
-			pendingSessionConfirmation = nil
-			switch confirmation {
-			case .restart: beginNewGameSetup()
-			case .revert(let number): revertToMove(number)
+		switch confirmation {
+		case .restart:
+			let alternatives = Set(alternativeTranscripts.compactMap(restartChoice(from:)))
+			let choice = restartChoice(from: text) ?? (alternatives.count == 1 ? alternatives.first : nil)
+			switch choice {
+			case .playAgain: playAgain()
+			case .newGameType: beginNewGameSetup()
+			case .backToGame: resumeCurrentGame()
+			case nil: askForSessionConfirmation(confirmation)
 			}
-		case "no", "nope", "cancel":
+		case .revert(let number):
+			switch normalizedCommand(text) {
+			case "yes", "yeah", "yep":
+				pendingSessionConfirmation = nil
+				revertToMove(number)
+			case "no", "nope", "cancel": resumeCurrentGame()
+			default: askForSessionConfirmation(confirmation)
+			}
+		}
+	}
+
+	private func restartChoice(from text: String) -> RestartChoice? {
+		var words = normalizedCommand(text).split(separator: " ")
+		if words.first == "please" { words.removeFirst() }
+		if words.last == "please" { words.removeLast() }
+		let phrase = words.joined(separator: " ")
+		return RestartChoice.allCases.first { $0.phrases.contains { normalizedCommand($0) == phrase } }
+	}
+
+	private func resumeCurrentGame() {
+		pendingSessionConfirmation = nil
+		if boardReadActive {
+			speakBoardReadRow()
+		} else {
+			startPlayerTurn()
+		}
+	}
+
+	private func playAgain() {
+		if puzzleModeActive {
 			pendingSessionConfirmation = nil
-			if boardReadActive {
-				speakBoardReadRow()
+			if let mateIn = activePuzzleMateCount {
+				loadNextPuzzle(mateIn: mateIn)
 			} else {
-				startPlayerTurn()
+				startPuzzleMode(mateIn: nil)
 			}
-		default:
-			askForSessionConfirmation(confirmation)
+		} else {
+			resetGameSession()
+			startNewGame(replaying: true)
 		}
 	}
 
 	private func beginNewGameSetup() {
+		resetGameSession()
+		selectedGameChoice = .white
+		selectedDifficulty = .one
+		selectedPuzzleMate = .one
+		selectedVoiceGameDifficulty = .normal
+		engine.resetGame()
+		setupListeningStarted = true
+		askForSetupGame()
+	}
+
+	private func resetGameSession() {
+		cancelCrosswordResponse()
 		pendingSessionConfirmation = nil
+		pendingAIMoveEarcon = nil
 		resumeAITurnAfterAnnouncement = false
 		speechManager.stopListening()
 		permissionTask?.cancel()
@@ -303,32 +528,31 @@ final class GameCoordinator: ObservableObject {
 		synthesizer.stopSpeaking()
 		clearPuzzleMode()
 		sessionStore.clearCheckpoint()
+		voiceGame = nil
 		startGameAfterColorAnnouncement = false
 		gameStarted = false
-		setupListeningStarted = true
-		setupColorChosen = false
-		setupDifficultyChosen = false
-		selectedGameChoice = .white
-		selectedDifficulty = .one
-		selectedPuzzleMate = .one
-		engine.resetGame()
 		moveHistory = []
 		lastComputerAnnouncement = nil
 		lastMoveAnnouncement = nil
 		pendingDangerAnnouncement = nil
+		announcedDangerSquares = []
 		transcript = ""
-		askForSetupColor()
 	}
 	
 	func startPlayerTurn() {
 		guard canStart else { return }
+		pendingAIMoveEarcon = nil
 		synthesizer.stopSpeaking()
+		recognitionTimeout?.cancel()
+		pauseTask?.cancel()
+		pauseTask = nil
 		transcriptStabilityTask?.cancel()
 		transcriptStabilityTask = nil
 		stableTranscriptCandidate = nil
 		inputLevel = 0
 		peakDecibels = nil
 		speechDetected = false
+		previousSampleAboveSpeechThreshold = false
 		latestDecibels = -120
 		ambientNoiseSamples = []
 		ambientNoiseLevel = -60
@@ -338,15 +562,14 @@ final class GameCoordinator: ObservableObject {
 		currentState = .requestingPermission
 		transcript = ""
 		permissionTask = Task { @MainActor [self] in
-			let granted = await speechManager.requestPermissions()
+			let granted = await speechManager.requestMicrophonePermission()
 			guard !Task.isCancelled else { return }
 			guard granted else {
-				currentState = .moveRejected(reason: "Allow microphone and speech recognition access in Settings to speak a move.")
+				currentState = .moveRejected(reason: "Allow microphone access in Settings to speak a move.")
 				return
 			}
 			do {
-				listeningStartedAt = Date()
-				try await speechManager.startListening(contextualStrings: engine.speechContextualStrings, onLevel: { [weak self] decibels in
+				try await speechManager.startListening(contextualStrings: contextualStrings, onLevel: { [weak self] decibels in
 					guard let self else { return }
 					peakDecibels = max(peakDecibels ?? decibels, decibels)
 					inputLevel = min(1, max(0, (decibels + 60) / 60))
@@ -354,10 +577,18 @@ final class GameCoordinator: ObservableObject {
 					if case .listening = currentState {
 						updateAmbientNoiseEstimate(decibels)
 						let noiseLevel = hasAmbientNoiseEstimate ? ambientNoiseLevel : -55
-						if !speechDetected, decibels > noiseLevel + 9 {
-							speechDetected = true
+						if !speechDetected {
+							let aboveThreshold = decibels > noiseLevel + 9
+							if speechManager.backend == .speechTranscriber {
+								// Ignore the listening beep and isolated peaks before ending on silence.
+								let afterBeep = Date().timeIntervalSince(listeningStartedAt) >= 0.2
+								speechDetected = afterBeep && aboveThreshold && previousSampleAboveSpeechThreshold
+								previousSampleAboveSpeechThreshold = afterBeep && aboveThreshold
+							} else {
+								speechDetected = aboveThreshold
+							}
 						}
-						if speechDetected, !transcript.isEmpty {
+						if canEndRecordingAfterPause {
 							if decibels <= noiseLevel + 5 {
 								if pauseTask == nil { scheduleMoveAfterPause() }
 							} else {
@@ -368,16 +599,20 @@ final class GameCoordinator: ObservableObject {
 					}
 				}) { [weak self] readings, finished, error in
 					guard let self else { return }
-					if let text = readings.first, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-						let updatedTranscript = preservingInitialSquareFile(in: text)
-						alternativeTranscripts = readings.filter { $0 != updatedTranscript }
+					let primary = readings.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+					let text = withoutHesitationMarker(primary)
+					let markerOnly = text != primary && text.rangeOfCharacter(from: .alphanumerics) == nil
+					if !text.isEmpty, !markerOnly {
+						let updatedTranscript = gameStarted && voiceGame == nil && pendingSessionConfirmation == nil
+							? preservingInitialSquareFile(in: text) : text
+						alternativeTranscripts = readings.map(withoutHesitationMarker)
+							.filter { $0 != updatedTranscript && $0.rangeOfCharacter(from: .alphanumerics) != nil }
 						let transcriptChanged = updatedTranscript != transcript
 						transcript = updatedTranscript
 						if case .listening = currentState, !speechDetected {
 							speechDetected = true
 						}
 						if case .listening = currentState {
-							recognitionTimeout?.cancel()
 							if transcriptChanged {
 								scheduleStableMoveSubmission(for: updatedTranscript)
 							}
@@ -386,30 +621,39 @@ final class GameCoordinator: ObservableObject {
 								scheduleMoveAfterPause()
 							}
 						}
+					} else if speechManager.backend == .speechTranscriber || markerOnly {
+						transcript = ""
+						alternativeTranscripts = []
+						initialSquareFileHint = nil
+						pauseTask?.cancel()
+						pauseTask = nil
+						transcriptStabilityTask?.cancel()
+						transcriptStabilityTask = nil
+						stableTranscriptCandidate = nil
 					}
 					if finished {
-						if transcript.isEmpty, case .listening = currentState {
-							currentState = .moveRejected(reason: unheardMoveMessage(error))
-							Task { @MainActor [weak self] in
-								try? await Task.sleep(for: .milliseconds(250))
-								guard let self, case .moveRejected = currentState else { return }
-								startPlayerTurn()
-							}
-							return
-						}
-						recognitionTimeout?.cancel()
-						finishRecognizedMove(error: error)
+						finishRecognizedMove(error: error, ignoredMarker: markerOnly)
 					}
 				}
+				try Task.checkCancellation()
+				listeningStartedAt = Date()
 				currentState = .listening
 				synthesizer.playListeningBeep()
-				scheduleRecognitionTimeout(seconds: 10)
+				// Partial transcripts can continue arriving in noise, so the deadline
+				// runs for the entire capture.
+				scheduleRecognitionTimeout(after: .seconds(voiceGame?.choice == .crossword ? 30 : 10))
 			} catch is CancellationError {
 				return
 			} catch {
 				currentState = .moveRejected(reason: error.localizedDescription)
 			}
 		}
+	}
+
+	private func withoutHesitationMarker(_ text: String) -> String {
+		text.replacingOccurrences(of: #"(?<![\p{L}\p{N}_#])#hm\b[.,!?]*"#, with: "",
+								  options: [.regularExpression, .caseInsensitive])
+			.trimmingCharacters(in: .whitespacesAndNewlines)
 	}
 
 	private func updateAmbientNoiseEstimate(_ decibels: Float) {
@@ -460,7 +704,7 @@ final class GameCoordinator: ObservableObject {
 				try? await Task.sleep(for: .milliseconds(800))
 				guard let self, case .recoveringAudio = currentState else { return }
 				do {
-					try await speechManager.startListening(contextualStrings: engine.speechContextualStrings, onLevel: { [weak self] level in
+					try await speechManager.startListening(contextualStrings: contextualStrings, onLevel: { [weak self] level in
 						guard let self else { return }
 						inputLevel = min(1, max(0, (level + 60) / 60))
 					}) { [weak self] _, finished, error in
@@ -492,7 +736,11 @@ final class GameCoordinator: ObservableObject {
 	}
 
 	func stopForBackground() {
-		moveQuestion = nil
+		if crosswordTask != nil {
+			cancelCrosswordResponse()
+			currentState = .speakingResponse("Crossword paused. Say ready to continue.")
+		}
+		pendingAIMoveEarcon = nil
 		persistCheckpoint()
 		switch currentState {
 		case .requestingPermission, .recoveringAudio, .listening, .finishingRecognition,
@@ -523,8 +771,13 @@ final class GameCoordinator: ObservableObject {
 		guard shouldResumeListeningAfterBackground else { return }
 		shouldResumeListeningAfterBackground = false
 		guard case .waitingForPlayer = currentState else { return }
+		if settingsPresented { speakSettings(); return }
 		if let confirmation = pendingSessionConfirmation {
 			askForSessionConfirmation(confirmation)
+			return
+		}
+		if let moveQuestion {
+			askMoveQuestion(moveQuestion.question, moveQuestion.prompt)
 			return
 		}
 		if startGameAfterColorAnnouncement || resumeAITurnAfterAnnouncement,
@@ -533,13 +786,19 @@ final class GameCoordinator: ObservableObject {
 			synthesizer.speak(announcement)
 			return
 		}
+		if announcePendingDanger() { return }
+		if case .crossword(let game) = voiceGame {
+			announce(game.resumePrompt)
+			return
+		}
 		startPlayerTurn()
 	}
 
 	func cancelRecording() {
 		guard canCancelRecording else { return }
-		moveQuestion = nil
 		recognitionTimeout?.cancel()
+		pauseTask?.cancel()
+		pauseTask = nil
 		transcriptStabilityTask?.cancel()
 		transcriptStabilityTask = nil
 		stableTranscriptCandidate = nil
@@ -550,47 +809,61 @@ final class GameCoordinator: ObservableObject {
 
 	func finishRecording() {
 		guard case .listening = currentState else { return }
+		pauseTask?.cancel()
+		pauseTask = nil
 		transcriptStabilityTask?.cancel()
 		transcriptStabilityTask = nil
 		stableTranscriptCandidate = nil
 		currentState = .finishingRecognition
 		speechManager.finishAudio()
-		scheduleRecognitionTimeout(seconds: 4)
+		if speechDetected || !transcript.isEmpty {
+			synthesizer.playEarcon(.speechCaptured)
+		}
+		scheduleRecognitionTimeout(after: .seconds(4))
 	}
 
-	private func scheduleRecognitionTimeout(seconds: Int) {
+	private func scheduleRecognitionTimeout(after duration: Duration) {
 		recognitionTimeout?.cancel()
 		recognitionTimeout = Task { @MainActor [weak self] in
-			do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
-			guard let self else { return }
+			do { try await Task.sleep(for: duration) } catch { return }
+			guard let self, !Task.isCancelled else { return }
 			switch currentState {
 			case .listening:
 				finishRecording()
 			case .finishingRecognition:
-				speechManager.stopListening()
-				finishRecognizedMove(error: nil)
+				if speechManager.fallBackAfterTranscriptionFailure() {
+					transcript = ""
+					alternativeTranscripts = []
+					finishRecognizedMove(error: RecordingError("SpeechTranscriber timed out. Switching to the fallback recognizer."))
+				} else {
+					finishRecognizedMove(error: nil)
+				}
 			default: break
 			}
 		}
 	}
 
-	private func finishRecognizedMove(error: Error?) {
-		let wasFinishing: Bool
-		if case .finishingRecognition = currentState { wasFinishing = true } else { wasFinishing = false }
+	private func finishRecognizedMove(error: Error?, ignoredMarker: Bool = false) {
+		if case .listening = currentState { finishRecording() }
 		switch currentState {
-		case .finishingRecognition, .listening: break
+		case .finishingRecognition: break
 		default: return
 		}
 		recognitionTimeout?.cancel()
 		if transcript.isEmpty {
+			if error == nil, ignoredMarker || moveQuestion != nil {
+				speechManager.stopListening()
+				currentState = .waitingForPlayer
+				startPlayerTurn()
+				return
+			}
 			let message = unheardMoveMessage(error)
+			speechManager.stopListening()
 			currentState = .moveRejected(reason: message)
-			if wasFinishing {
-				Task { @MainActor [weak self] in
-					try? await Task.sleep(for: .milliseconds(250))
-					guard let self, case .moveRejected = currentState else { return }
-					startPlayerTurn()
-				}
+			Task { @MainActor [weak self] in
+				try? await Task.sleep(for: .milliseconds(250))
+				guard let self, case .moveRejected = currentState else { return }
+				startPlayerTurn()
 			}
 			return
 		}
@@ -603,14 +876,19 @@ final class GameCoordinator: ObservableObject {
 		return false
 	}
 
+	private var canEndRecordingAfterPause: Bool {
+		speechDetected && (!transcript.isEmpty || speechManager.backend == .speechTranscriber)
+	}
+
 	private func scheduleMoveAfterPause() {
+		let pauseMilliseconds = voiceGame?.choice == .crossword ? 2500 : 1500
 		pauseTask = Task { @MainActor [weak self] in
 			do {
-				try await Task.sleep(for: .milliseconds(1500))
+				try await Task.sleep(for: .milliseconds(pauseMilliseconds))
 			} catch {
 				return
 			}
-			guard let self, speechDetected, !transcript.isEmpty,
+			guard let self, canEndRecordingAfterPause,
 				  case .listening = currentState else {
 				self?.pauseTask = nil
 				return
@@ -626,9 +904,10 @@ final class GameCoordinator: ObservableObject {
 		stableTranscriptCandidate = nil
 		guard isStableSubmissionCandidate(text) else { return }
 		stableTranscriptCandidate = text
+		let stableMilliseconds = voiceGame?.choice == .crossword ? 1800 : 900
 		transcriptStabilityTask = Task { @MainActor [weak self] in
 			do {
-				try await Task.sleep(for: .milliseconds(900))
+				try await Task.sleep(for: .milliseconds(stableMilliseconds))
 			} catch {
 				return
 			}
@@ -637,15 +916,30 @@ final class GameCoordinator: ObservableObject {
 				  isStableSubmissionCandidate(transcript) else { return }
 			transcriptStabilityTask = nil
 			stableTranscriptCandidate = nil
-			pauseTask?.cancel()
-			pauseTask = nil
-			finishRecording()
+			if case .restart = pendingSessionConfirmation {
+				confirmPlayerMove()
+			} else {
+				finishRecording()
+			}
 		}
 	}
 
 	private func isStableSubmissionCandidate(_ text: String) -> Bool {
+		if settingsPresented {
+			return ["assist auto", "assist full", "assist some", "assist none", "assist help", "auto", "full", "some", "none", "offline only on", "turn offline only on", "enable offline only",
+					"offline only off", "turn offline only off", "disable offline only",
+					"done", "back", "back to game", "close settings", "cancel", "repeat", "help"]
+				.contains(normalizedCommand(text)) || isSettingsCommand(text)
+		}
+		if isSettingsCommand(preferredCommandTranscript(text)) { return true }
+		if case .restart = pendingSessionConfirmation { return restartChoice(from: text) != nil }
 		if pendingSessionConfirmation != nil {
 			return ["yes", "yeah", "yep", "no", "nope", "cancel"].contains(normalizedCommand(text))
+		}
+		if moveQuestion != nil, isMoveQuestionReply(text) { return true }
+		if isExactVoiceCommand(preferredCommandTranscript(text)) { return true }
+		if let voiceGame {
+			return isHelpCommand(text) || isNewGameCommand(text) || isRepeatCommand(text) || voiceGame.accepts(text)
 		}
 		if isActionableVoiceCommand(text) { return true }
 		guard gameStarted, !puzzleSelectionPending, !boardReadActive else { return false }
@@ -653,31 +947,71 @@ final class GameCoordinator: ObservableObject {
 		return engine.isLegalPlayerMove(san)
 	}
 
+	private func preferredCommandTranscript(_ text: String) -> String {
+		guard !isOverlongUtterance(text), !isExactVoiceCommand(text) else { return text }
+		if let voiceGame {
+			if voiceGame.accepts(text) { return text }
+		} else if gameStarted, MoveParser.completeLegacySAN(text) != nil {
+			return text
+		}
+		if moveQuestion != nil, isMoveQuestionReply(text) { return text }
+		return alternativeTranscripts.prefix(7).first(where: isExactVoiceCommand) ?? text
+	}
+
+	private func isMoveQuestionReply(_ text: String) -> Bool {
+		let reply = normalizedCommand(text)
+		return Self.affirmativeMoveReplies.contains(reply) || Self.negativeMoveReplies.contains(reply)
+	}
+
+	private func isExactVoiceCommand(_ text: String) -> Bool {
+		if isSettingsCommand(text) { return true }
+		if isHelpCommand(text) || isNewGameCommand(text) { return true }
+		guard gameStarted, voiceGame == nil else { return isRepeatCommand(text) }
+		if isCancelPuzzleCommand(text) || isPuzzleStartCommand(text)
+			|| SpokenReadoutCommand.match([text], exactOnly: true) != nil
+			|| revertMoveArgument(text).map({ !$0.isEmpty }) == true { return true }
+		if boardReadActive {
+			return ["continue", "next", "okay", "ok", "previous", "back", "repeat", "repeat that", "say again",
+					"cancel", "stop", "cancel board"].contains(normalizedCommand(text))
+		}
+		guard !puzzleSelectionPending else { return false }
+		return isRepeatCommand(text) || isHintCommand(text) || isUndoCommand(text)
+			|| (puzzleModeActive && isNextPuzzleCommand(text))
+	}
+
 	private func isActionableVoiceCommand(_ text: String) -> Bool {
-		if isHelpCommand(text) || isNewGameCommand(text)
-			|| isCancelPuzzleCommand(text) || isPuzzleStartCommand(text)
-			|| isRepeatCommand(text) || isHintCommand(text) || isUndoCommand(text)
+		if isHelpCommand(text) || isNewGameCommand(text) || isRepeatCommand(text) { return true }
+		let phrase = normalizedCommand(text)
+		let words = Set(phrase.split(separator: " ").map(String.init))
+		if !gameStarted { return isSetupChoice(from: words, phrase: phrase) }
+		if isCancelPuzzleCommand(text) || isPuzzleStartCommand(text) || isHintCommand(text) || isUndoCommand(text)
 			|| SpokenReadoutCommand.match([text] + alternativeTranscripts) != nil
 			|| revertMoveArgument(text).map({ !$0.isEmpty }) == true {
 			return true
 		}
-		let phrase = normalizedCommand(text)
 		if boardReadActive {
 			return ["continue", "next", "okay", "ok", "repeat", "repeat that", "say again", "cancel", "stop", "cancel board"].contains(phrase)
 		}
 		if puzzleModeActive, isNextPuzzleCommand(text) { return true }
-		let words = Set(phrase.split(separator: " ").map(String.init))
 		if puzzleSelectionPending {
 			return !words.isDisjoint(with: ["one", "won", "1", "single", "two", "to", "too", "2", "three", "3"])
 		}
-		guard !gameStarted else { return false }
+		return false
+	}
+
+	private func isSetupChoice(from words: Set<String>, phrase: String) -> Bool {
+		if setupGame(from: words) != nil || isSetupBackCommand(phrase) { return true }
 		switch setupStage {
-		case .color:
-			return !words.isDisjoint(with: ["white", "black", "random", "puzzle"])
-		case .difficulty:
-			return parseDifficulty(from: words) != nil
+		case .game:
+			return false
+		case .chessMode:
+			return chessMode(from: words) != nil
+		case .chessDifficulty:
+			return parseDifficulty(from: words) != nil || chessMode(from: words) != nil
+		case .voiceGameDifficulty:
+			return VoiceGameDifficulty.spokenChoice(from: words) != nil
 		case .puzzleMate:
-			return !words.isDisjoint(with: ["one", "won", "1", "single", "two", "to", "too", "2", "three", "3"])
+			return parsePuzzleMate(from: words) != nil || chessMode(from: words) != nil
 		case .confirmation:
 			return !words.isDisjoint(with: ["yes", "yeah", "yep", "correct", "start", "no", "nope"])
 		}
@@ -699,16 +1033,23 @@ final class GameCoordinator: ObservableObject {
 
 	func confirmPlayerMove() {
 		guard canConfirm else { return }
+		let stoppedActiveRecording: Bool
+		if case .listening = currentState { stoppedActiveRecording = true }
+		else { stoppedActiveRecording = false }
 		recognitionTimeout?.cancel()
 		pauseTask?.cancel()
 		transcriptStabilityTask?.cancel()
 		transcriptStabilityTask = nil
 		stableTranscriptCandidate = nil
-		let rawText = transcript
-		let question = moveQuestion
-		moveQuestion = nil
+		let preferredText = preferredCommandTranscript(transcript)
+		let rawText = settingsPresented ? transcript
+			: (pendingSessionConfirmation == nil || isSettingsCommand(preferredText) ? preferredText : transcript)
+		let pendingQuestion = moveQuestion
 		currentState = .processingPlayerMove(rawText)
 		speechManager.stopListening()
+		if stoppedActiveRecording { synthesizer.playEarcon(.speechCaptured) }
+		if settingsPresented { handleSettingsCommand(rawText); return }
+		if isSettingsCommand(rawText) { openSettings(); return }
 		if let confirmation = pendingSessionConfirmation {
 			handleSessionConfirmation(confirmation, reply: rawText)
 			return
@@ -718,6 +1059,32 @@ final class GameCoordinator: ObservableObject {
 			startPlayerTurn()
 			return
 		}
+		if let pendingQuestion {
+			if isRepeatCommand(rawText) {
+				askMoveQuestion(pendingQuestion.question, pendingQuestion.prompt)
+				return
+			}
+			let reply = normalizedCommand(rawText)
+			if Self.negativeMoveReplies.contains(reply) {
+				moveQuestion = nil
+				startPlayerTurn()
+				return
+			}
+			let selected: String?
+			switch pendingQuestion.question {
+			case .confirm(let uci):
+				selected = Self.affirmativeMoveReplies.contains(reply) ? uci : nil
+			case .origin(let moves):
+				let square = MoveParser.completeLegacySAN(reply)
+				selected = moves.first { String($0.prefix(2)) == square }
+			}
+			if let selected, let san = engine.sanForUCIMove(selected) {
+				moveQuestion = nil
+				playSpokenMove(san, rawText: rawText)
+				return
+			}
+		}
+		moveQuestion = nil
 		if isHelpCommand(rawText) {
 			announceHelp()
 			return
@@ -730,8 +1097,32 @@ final class GameCoordinator: ObservableObject {
 			}
 			return
 		}
+		if !gameStarted {
+			processVoiceSetupCommand(rawText)
+			return
+		}
+		if var game = voiceGame {
+			if isRepeatCommand(rawText), let message = lastComputerAnnouncement {
+				announce(message)
+				return
+			}
+			if case .crossword(let crossword) = game {
+				respondToCrossword(rawText, game: crossword)
+				return
+			}
+			let response = game.respond(to: [rawText] + alternativeTranscripts, history: moveHistory)
+			voiceGame = game
+			moveHistory.append(contentsOf: response.history)
+			if let playerMove = response.checkersMoves.first {
+				synthesizer.playEarcon(playerMove.earcon)
+				pendingAIMoveEarcon = response.checkersMoves.dropFirst().first?.earcon
+			}
+			if !response.history.isEmpty { persistCheckpoint() }
+			announce(response.message, readout: response.readAloud ? response.message : nil)
+			return
+		}
 		if isCancelPuzzleCommand(rawText) {
-			if gameStarted && !puzzleModeActive {
+			if !puzzleModeActive {
 				announce("There is no puzzle in progress.")
 			} else {
 				beginNewGameSetup()
@@ -739,10 +1130,13 @@ final class GameCoordinator: ObservableObject {
 			return
 		}
 		if isPuzzleStartCommand(rawText), standardGameInProgress {
-			announce("A game is in progress. Say new game and confirm to choose puzzle mode.")
+			announce("A game is in progress. Say restart, then new game type to choose puzzle mode.")
 			return
 		}
-		if let command = SpokenReadoutCommand.match([rawText] + alternativeTranscripts, allowIncomplete: true) {
+		let hasExactCommand = isExactVoiceCommand(rawText)
+		let readoutTranscripts = hasExactCommand ? [rawText] : [rawText] + alternativeTranscripts
+		if let command = SpokenReadoutCommand.match(readoutTranscripts, allowIncomplete: true, exactOnly: hasExactCommand) {
+			if command == .invalidRank || command == .invalidPieces { moveQuestion = pendingQuestion }
 			handleReadoutCommand(command)
 			return
 		}
@@ -755,10 +1149,6 @@ final class GameCoordinator: ObservableObject {
 			return
 		}
 		if isPuzzleStartCommand(rawText) {
-			if !gameStarted {
-				processVoiceSetupCommand(rawText)
-				return
-			}
 			let phrase = normalizedCommand(rawText)
 			if phrase == "mate in one" { startPuzzleMode(mateIn: 1) }
 			else if phrase == "mate in two" { startPuzzleMode(mateIn: 2) }
@@ -770,12 +1160,8 @@ final class GameCoordinator: ObservableObject {
 			selectPuzzleDifficulty(from: rawText)
 			return
 		}
-		if !gameStarted {
-			processVoiceSetupCommand(rawText)
-			return
-		}
 		if isRepeatCommand(rawText) {
-			repeatLastMoveAnnouncement()
+			repeatHintOrMove()
 			return
 		}
 		if isHintCommand(rawText) {
@@ -799,28 +1185,22 @@ final class GameCoordinator: ObservableObject {
 				return
 			}
 		}
-		if let question {
-			let reply = normalizedCommand(rawText)
-			if ["no", "nope", "cancel"].contains(reply) { startPlayerTurn(); return }
-			let selected: String?
-			switch question {
-			case .confirm(let uci):
-				selected = ["yes", "yeah", "yep", "correct"].contains(reply) ? uci : nil
-			case .origin(let moves):
-				let square = MoveParser.completeLegacySAN(reply)
-				selected = moves.first { String($0.prefix(2)) == square }
-			}
-			if let selected, let san = engine.sanForUCIMove(selected) {
-				playSpokenMove(san, rawText: rawText)
+		let match = engine.matchSpokenMove([rawText] + alternativeTranscripts)
+		if let pendingQuestion {
+			moveQuestion = pendingQuestion
+			switch match {
+			case .confirm, .chooseOrigin, .unheard:
+				startPlayerTurn()
 				return
+			case .play, .illegal:
+				break
 			}
-			// A full replacement move can be spoken instead of answering yes or no.
 		}
-		switch engine.matchSpokenMove([rawText] + alternativeTranscripts) {
+		switch match {
 		case .play(let san):
 			playSpokenMove(san, rawText: rawText)
 		case .confirm(let uci, let phrase):
-			askMoveQuestion(.confirm(uci), "\(phrase)?")
+			askMoveQuestion(.confirm(uci), "Was that \(phrase.prefix(1).lowercased())\(phrase.dropFirst())?")
 		case .chooseOrigin(let moves, let piece):
 			askMoveQuestion(.origin(moves), "Which \(piece.lowercased())?")
 		case .illegal(let san):
@@ -831,15 +1211,19 @@ final class GameCoordinator: ObservableObject {
 	}
 
 	private func askMoveQuestion(_ question: MoveQuestion, _ prompt: String) {
-		moveQuestion = question
+		moveQuestion = (question, prompt)
 		currentState = .speakingResponse(prompt)
+		synthesizer.playEarcon(.moveConfirmation)
 		synthesizer.speak(prompt)
 	}
 
 	private func playSpokenMove(_ san: String, rawText: String) {
 		if puzzleModeActive {
 			processPuzzleMove(san: san)
-		} else if engine.makePlayerMove(san) {
+		} else if let move = engine.makePlayerMove(san) {
+			moveQuestion = nil
+			lastHintAnnouncement = nil
+			synthesizer.playEarcon(move.earcon)
 			moveHistory.append("Player: \(san)")
 			persistCheckpoint()
 			if !finishGameIfNeeded() { processAITurn(playerSan: san) }
@@ -868,19 +1252,26 @@ final class GameCoordinator: ObservableObject {
 		let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
 		let wordCount = trimmed.components(separatedBy: .whitespacesAndNewlines)
 			.filter { !$0.isEmpty }.count
+		// A spelled fifteen-letter word plus two explicit blank squares is longer than a chess move.
+		if case .crossword = voiceGame { return wordCount > 40 || trimmed.count > 300 }
 		return wordCount > 14 || trimmed.count > 100
 	}
 
 	private func announceHelp() {
 		let message: String
-		if gameStarted {
-			message = "Say a chess move such as Pawn to E Four. Other commands include hint, repeat, undo, revert to move three, and new game. For a readout, try call out the board, tell me rank four, show me the moves, or tell me where the black bishops are."
+		if let voiceGame {
+			message = voiceGame.instructions + " Say repeat to hear the last response or restart for a new round or game type."
+		} else if gameStarted {
+			message = "Say a chess move such as Pawn to E Four. Other commands include hint, repeat, undo, revert to move three, and restart. For a readout, try call out the board, tell me rank four, show me the moves, call out the last three moves, or tell me where the black bishops are."
+		} else if setupStage == .chessDifficulty {
+			message = "Chess difficulties one to eight play Maia at 600 to 2000 Elo. Nine to eleven play Stockfish at about 2200 to 3000 Elo. Twelve is full-strength Stockfish."
 		} else {
-			message = "Say white, black, random, or puzzle for the game choice. For a puzzle, choose mate in one, two, or three. Game difficulties are 1 to 8 (Maia ELO 600 to 2000) 9 to 11 (Stockfish ELO 2200 to 3000) 12 (Stockfish full strength)"
+			message = setupMessage
 		}
-		lastComputerAnnouncement = message
-		currentState = .speakingResponse(message)
-		synthesizer.speak(message)
+		let help = message + " Say settings to change speech recognition or chess assistance."
+		lastComputerAnnouncement = help
+		currentState = .speakingResponse(help)
+		synthesizer.speak(help)
 	}
 
 	private func isNewGameCommand(_ text: String) -> Bool {
@@ -889,6 +1280,49 @@ final class GameCoordinator: ObservableObject {
 			.filter { !$0.isEmpty }
 		let phrase = words.joined(separator: " ")
 		return ["new game", "start new game", "start a new game", "restart", "restart game", "new chess game"].contains(phrase)
+	}
+
+
+	// Crossword generation runs off the main actor. A cancelled or stale result cannot replace a newer session.
+	private var crosswordTask: Task<Void, Never>?
+	private var crosswordWorker: Task<(CrosswordGame, CrosswordGame.Response)?, Never>?
+	private var crosswordRequestID = UUID()
+
+	private func cancelCrosswordResponse() {
+		crosswordRequestID = UUID()
+		crosswordWorker?.cancel()
+		crosswordTask?.cancel()
+		crosswordWorker = nil
+		crosswordTask = nil
+	}
+
+	private func respondToCrossword(_ text: String, game: CrosswordGame) {
+		cancelCrosswordResponse()
+		let requestID = crosswordRequestID
+		let history = moveHistory
+		currentState = .thinking
+		let worker = Task.detached(priority: .userInitiated) { () -> (CrosswordGame, CrosswordGame.Response)? in
+			guard let lexicon = CrosswordLexicon.shared else { return nil }
+			var next = game
+			let response = next.respond(to: text, history: history, lexicon: lexicon)
+			return (next, response)
+		}
+		crosswordWorker = worker
+		crosswordTask = Task { [weak self] in
+			let result = await worker.value
+			guard let self, !Task.isCancelled, self.crosswordRequestID == requestID else { return }
+			self.crosswordWorker = nil
+			self.crosswordTask = nil
+			guard let (next, response) = result else {
+				self.announce("The Crossword dictionary is missing. Please reinstall the app.")
+				return
+			}
+			self.voiceGame = .crossword(next)
+			self.moveHistory.append(contentsOf: response.history)
+			// Confirmations and physical-board handoff phases are part of the checkpoint too.
+			self.persistCheckpoint()
+			self.announce(response.message, readout: response.readAloud ? response.message : nil)
+		}
 	}
 
 	private func announce(_ message: String, readout: String? = nil) {
@@ -916,6 +1350,8 @@ final class GameCoordinator: ObservableObject {
 			moveHistory: moveHistory,
 			lastComputerAnnouncement: lastComputerAnnouncement,
 			lastMoveAnnouncement: lastMoveAnnouncement,
+			lastHintAnnouncement: lastHintAnnouncement,
+			announcedDangerSquares: announcedDangerSquares,
 			puzzleID: activePuzzle?.id,
 			puzzleSolutionIndex: puzzleSolutionIndex,
 			puzzleSolved: puzzleSolved,
@@ -950,6 +1386,8 @@ final class GameCoordinator: ObservableObject {
 		lastMoveAnnouncement = snapshot.mode == .standard
 			? lastRecordedComputerMoveAnnouncement() ?? snapshot.lastMoveAnnouncement
 			: snapshot.lastMoveAnnouncement
+		lastHintAnnouncement = snapshot.lastHintAnnouncement
+		announcedDangerSquares = snapshot.announcedDangerSquares ?? []
 		startGameAfterColorAnnouncement = false
 		activePuzzle = puzzle
 		puzzleModeActive = snapshot.mode == .puzzle
@@ -985,6 +1423,14 @@ final class GameCoordinator: ObservableObject {
 	}
 
 	private func persistCheckpoint() {
+		if let voiceGame {
+			if voiceGame.result == nil {
+				sessionStore.saveCheckpoint(SavedVoiceGameSnapshot(game: voiceGame, history: moveHistory))
+			} else {
+				sessionStore.clearCheckpoint()
+			}
+			return
+		}
 		guard !isFinishedSession else {
 			sessionStore.clearCheckpoint()
 			return
@@ -1031,7 +1477,9 @@ final class GameCoordinator: ObservableObject {
 
 		guard engine.undoLastMove(), engine.undoLastMove() else { return }
 		moveHistory.removeLast(2)
+		lastHintAnnouncement = nil
 		lastMoveAnnouncement = lastRecordedComputerMoveAnnouncement()
+		if !announcedDangerSquares.isEmpty { _ = currentDangers() }
 		persistCheckpoint()
 		let message = "Undone. Your move again."
 		lastComputerAnnouncement = message
@@ -1040,9 +1488,11 @@ final class GameCoordinator: ObservableObject {
 	}
 
 	private func handleReadoutCommand(_ command: SpokenReadoutCommand) {
-		guard command == .moves || (gameStarted && !puzzleSelectionPending) else {
-			announce("Start a game or puzzle to hear a board readout.")
-			return
+		if !gameStarted || puzzleSelectionPending {
+			guard case .moves = command else {
+				announce("Start a game or puzzle to hear a board readout.")
+				return
+			}
 		}
 		switch command {
 		case .board:
@@ -1056,8 +1506,8 @@ final class GameCoordinator: ObservableObject {
 			announce("Name a rank from one to eight. For example, tell me rank four.")
 		case .invalidPieces:
 			announce("Name a colour and piece. For example, where are the black bishops?")
-		case .moves:
-			callOutMoves()
+		case .moves(let limit):
+			callOutMoves(limit: limit)
 		}
 	}
 
@@ -1093,21 +1543,23 @@ final class GameCoordinator: ObservableObject {
 		let moves = recordedMoves
 		guard let index = moves.lastIndex(where: { $0.author == .computer }) else { return nil }
 		let san = moves[index].san
-		let assistance = selectedDifficulty.assistanceLevel
+		let assistance = effectiveAssistance
 		let origin = assistance == .one ? engine.moveOrigin(for: san, at: index) : nil
 		return engine.computerMoveAnnouncement(for: san, from: origin, assistance: assistance)
 	}
 
-	private func callOutMoves() {
-		let moves = recordedMoves.enumerated().map { index, move in
-			"Move \(index + 1), \(move.author.spokenPrefix) \(engine.spokenRepresentation(for: move.san))."
-		}
+	private func callOutMoves(limit: Int?) {
+		let moves = recordedMoves
 		guard !moves.isEmpty else {
 			announce("No moves have been played yet.")
 			return
 		}
+		let readout = moves.indices.suffix(limit ?? moves.count).map { index in
+			let move = moves[index]
+			return "Move \(index + 1), \(move.author.spokenPrefix) \(engine.spokenRepresentation(for: move.san))."
+		}
 		currentState = .speakingResponse("Reading moves…")
-		synthesizer.speakReadout(moves.joined(separator: " "))
+		synthesizer.speakReadout(readout.joined(separator: " "))
 	}
 
 	private func revertMoveArgument(_ text: String) -> String? {
@@ -1155,7 +1607,9 @@ final class GameCoordinator: ObservableObject {
 		moveHistory.removeSubrange((moves[number - 1].historyIndex + 1)...)
 		clearBoardRead()
 		pendingDangerAnnouncement = nil
+		lastHintAnnouncement = nil
 		lastMoveAnnouncement = lastRecordedComputerMoveAnnouncement()
+		if !announcedDangerSquares.isEmpty { _ = currentDangers() }
 		let message = "Reverted to move \(number)."
 		let opponentToMove = engine.board.position.sideToMove != playerColor.pieceColor
 		if let puzzle = activePuzzle {
@@ -1277,6 +1731,7 @@ final class GameCoordinator: ObservableObject {
 		clearPuzzleMode()
 		sessionStore.clearCheckpoint()
 		pendingDangerAnnouncement = nil
+		announcedDangerSquares = []
 		gameStarted = true
 		selectedGameChoice = .puzzle
 		moveHistory = []
@@ -1349,6 +1804,7 @@ final class GameCoordinator: ObservableObject {
 		puzzleSolutionIndex = 1
 		puzzleSolved = false
 		playerColor = engine.board.position.sideToMove == .white ? .white : .black
+		lastHintAnnouncement = nil
 		moveHistory = ["Puzzle: Mate in \(mateIn)", "Position: \(openingMove.san)"]
 		persistCheckpoint()
 		beginBoardRead(purpose: .puzzle, mateIn: mateIn)
@@ -1363,14 +1819,17 @@ final class GameCoordinator: ObservableObject {
 		let isExpected = puzzle.moves.indices.contains(puzzleSolutionIndex)
 			&& spokenUCI == puzzle.moves[puzzleSolutionIndex].lowercased()
 		let isAlternateMate = activePuzzleMateCount == 1 && engine.checkmatesWithSAN(san)
-		guard isExpected || isAlternateMate, engine.makePlayerMove(san) else {
+		guard isExpected || isAlternateMate, let move = engine.makePlayerMove(san) else {
 			let message = "That move misses mate. Try again."
 			lastComputerAnnouncement = message
 			currentState = .moveRejected(reason: message)
 			synthesizer.speak(message)
 			return
 		}
+		lastHintAnnouncement = nil
+		moveQuestion = nil
 		moveHistory.append("Player: \(san)")
+		synthesizer.playEarcon(move.earcon)
 		if case .checkmate = engine.board.state {
 			puzzleSolved = true
 			markActivePuzzleCompleted()
@@ -1398,6 +1857,7 @@ final class GameCoordinator: ObservableObject {
 			return
 		}
 		moveHistory.append("Opponent: \(reply.san)")
+		pendingAIMoveEarcon = reply.earcon
 		puzzleSolutionIndex += 1
 		persistCheckpoint()
 		let message = prefix + "The opponent plays \(engine.spokenRepresentation(for: reply.san)). Your move."
@@ -1448,6 +1908,8 @@ final class GameCoordinator: ObservableObject {
 
 	private func clearPuzzleMode() {
 		clearBoardRead()
+		moveQuestion = nil
+		lastHintAnnouncement = nil
 		puzzleSelectionPending = false
 		puzzleModeActive = false
 		activePuzzle = nil
@@ -1457,81 +1919,145 @@ final class GameCoordinator: ObservableObject {
 	}
 
 	private func processVoiceSetupCommand(_ text: String) {
-		let words = Set(normalizedCommand(text).split(separator: " ").map(String.init))
-		if setupStage == .confirmation {
+		let phrase = normalizedCommand(text)
+		let words = Set(phrase.split(separator: " ").map(String.init))
+		if isRepeatCommand(text) {
+			announce(setupMessage)
+			return
+		}
+		if isSetupBackCommand(phrase) {
+			askForSetupGame()
+			return
+		}
+		if let game = setupGame(from: words) {
+			switch game {
+			case .chess:
+				chooseChessMode(from: words)
+			case .checkers:
+				selectedGameChoice = .checkers
+				chooseVoiceGameDifficulty(from: words)
+			case .crossword:
+				selectedGameChoice = .crossword
+				chooseVoiceGameDifficulty(from: words)
+			case .connectFour:
+				selectedGameChoice = .connectFour
+				chooseVoiceGameDifficulty(from: words)
+			case .hangman:
+				selectedGameChoice = .hangman
+				chooseVoiceGameDifficulty(from: words)
+			}
+			return
+		}
+
+		switch setupStage {
+		case .game:
+			askForSetupGame()
+		case .chessMode:
+			chooseChessMode(from: words)
+		case .chessDifficulty:
+			if chessMode(from: words) != nil {
+				chooseChessMode(from: words)
+			} else {
+				chooseChessDifficulty(from: words)
+			}
+		case .voiceGameDifficulty:
+			chooseVoiceGameDifficulty(from: words)
+		case .puzzleMate:
+			if chessMode(from: words) != nil {
+				chooseChessMode(from: words)
+			} else {
+				choosePuzzleMate(from: words)
+			}
+		case .confirmation:
 			if !words.isDisjoint(with: ["yes", "yeah", "yep", "correct", "start"]) {
 				startNewGame()
-			} else if words.contains("no") || words.contains("nope") {
-				setupColorChosen = false
-				setupDifficultyChosen = false
-				selectedGameChoice = .white
-				selectedPuzzleMate = .one
-				askForSetupColor()
+			} else if !words.isDisjoint(with: ["no", "nope"]) {
+				askForSetupGame()
 			} else {
 				askForGameConfirmation()
 			}
+		}
+	}
+
+	private func isSetupBackCommand(_ phrase: String) -> Bool {
+		["back", "cancel", "cancel puzzle", "stop puzzle", "quit puzzle"].contains(phrase)
+	}
+
+	private func setupGame(from words: Set<String>) -> SetupGame? {
+		var games: [SetupGame] = []
+		if words.contains("chess") { games.append(.chess) }
+		if !words.isDisjoint(with: ["checkers", "draughts", "drafts"]) { games.append(.checkers) }
+		if words.contains("hangman") || words.isSuperset(of: ["hang", "man"]) { games.append(.hangman) }
+		if words.contains("connect"), !words.isDisjoint(with: ["four", "4", "for"]) { games.append(.connectFour) }
+		if words.contains("crossword") || words.isSuperset(of: ["cross", "word"]) { games.append(.crossword) }
+		return games.count == 1 ? games.first : nil
+	}
+
+	private func chessMode(from words: Set<String>) -> GameChoice? {
+		let modes: [GameChoice] = [.white, .black, .random, .puzzle]
+		let choices = modes.filter { words.contains($0.rawValue.lowercased()) }
+		return choices.count == 1 ? choices.first : nil
+	}
+
+	private func chooseChessMode(from words: Set<String>) {
+		guard let mode = chessMode(from: words) else {
+			speakSetupPrompt("For chess, say white, black, random, or puzzle.", stage: .chessMode)
 			return
 		}
-
-		if words.contains("puzzle") {
-			selectedGameChoice = .puzzle
-			setupColorChosen = true
-			setupDifficultyChosen = false
-			setupStage = .puzzleMate
-		} else if words.contains("white") {
-			selectedGameChoice = .white
-			setupColorChosen = true
-			setupDifficultyChosen = false
-			setupStage = .difficulty
-		} else if words.contains("black") {
-			selectedGameChoice = .black
-			setupColorChosen = true
-			setupDifficultyChosen = false
-			setupStage = .difficulty
-		} else if words.contains("random") {
-			selectedGameChoice = .random
-			setupColorChosen = true
-			setupDifficultyChosen = false
-			setupStage = .difficulty
+		selectedGameChoice = mode
+		let options = words.subtracting(["to", "too", "for"])
+		if mode == .puzzle {
+			choosePuzzleMate(from: options)
+		} else {
+			chooseChessDifficulty(from: options)
 		}
+	}
 
-		if selectedGameChoice == .puzzle {
-			if setupStage == .puzzleMate {
-				if !words.isDisjoint(with: ["one", "won", "1", "single"]) {
-					selectedPuzzleMate = .one
-					setupDifficultyChosen = true
-				} else if !words.isDisjoint(with: ["two", "to", "too", "2"]) {
-					selectedPuzzleMate = .two
-					setupDifficultyChosen = true
-				} else if !words.isDisjoint(with: ["three", "3"]) {
-					selectedPuzzleMate = .three
-					setupDifficultyChosen = true
-				}
-			}
-		} else if let difficulty = parseDifficulty(from: words) {
-			selectedDifficulty = difficulty
-			setupDifficultyChosen = true
+	private func chooseChessDifficulty(from words: Set<String>) {
+		guard let difficulty = parseDifficulty(from: words) else {
+			speakSetupPrompt("Choose chess difficulty from one to twelve.", stage: .chessDifficulty)
+			return
 		}
+		selectedDifficulty = difficulty
+		askForGameConfirmation()
+	}
 
-		if setupColorChosen && setupDifficultyChosen {
+	private func choosePuzzleMate(from words: Set<String>) {
+		guard let mate = parsePuzzleMate(from: words) else {
+			speakSetupPrompt("Choose mate in one, two, or three.", stage: .puzzleMate)
+			return
+		}
+		selectedPuzzleMate = mate
+		askForGameConfirmation()
+	}
+
+	private func parsePuzzleMate(from words: Set<String>) -> PuzzleMateChoice? {
+		if !words.isDisjoint(with: ["one", "won", "1", "single"]) { return .one }
+		if !words.isDisjoint(with: ["two", "to", "too", "2"]) { return .two }
+		if !words.isDisjoint(with: ["three", "3"]) { return .three }
+		return nil
+	}
+
+	private func chooseVoiceGameDifficulty(from words: Set<String>) {
+		if let difficulty = VoiceGameDifficulty.spokenChoice(from: words) {
+			selectedVoiceGameDifficulty = difficulty
 			askForGameConfirmation()
 			return
 		}
-		if selectedGameChoice == .puzzle {
-			setupStage = .puzzleMate
-			setupMessage = "Would you like mate in one, two or three?"
-		} else if setupColorChosen {
-			setupStage = .difficulty
-			setupMessage = "Choose difficulty one to twelve."
-		} else if setupDifficultyChosen {
-			setupStage = .color
-			setupMessage = "Which game would you like: white, black, random, or puzzle?"
+		let message: String
+		if selectedGameChoice == .checkers {
+			message = "Choose Checkers difficulty. Say easy, normal, or hard."
+		} else if selectedGameChoice == .connectFour {
+			message = "Choose Connect Four difficulty. Say easy, normal, or hard."
+		} else if selectedGameChoice == .crossword {
+			message = "Choose Crossword difficulty. Say easy, normal, or hard."
 		} else {
-			setupStage = .color
-			setupMessage = "Please say white, black, random, or puzzle. Which game would you like?"
+			let choices = VoiceGameDifficulty.allCases.map {
+				"\($0.rawValue), \(HangmanGame.allowedMisses(for: $0)) misses"
+			}
+			message = "Choose Hangman difficulty. \(choices.joined(separator: ". "))."
 		}
-		currentState = .speakingResponse(setupMessage)
-		synthesizer.speak(setupMessage)
+		speakSetupPrompt(message, stage: .voiceGameDifficulty)
 	}
 
 	private func parseDifficulty(from words: Set<String>) -> ChessDifficulty? {
@@ -1551,10 +2077,19 @@ final class GameCoordinator: ObservableObject {
 	}
 
 	private func askForGameConfirmation() {
-		setupStage = .confirmation
-		if selectedGameChoice == .puzzle {
+		let message: String
+		if selectedGameChoice == .hangman {
+			let misses = HangmanGame.allowedMisses(for: selectedVoiceGameDifficulty)
+			message = "Hangman on \(selectedVoiceGameDifficulty.rawValue). You can miss \(misses) times. Shall I start?"
+		} else if selectedGameChoice == .checkers {
+			message = "Checkers on \(selectedVoiceGameDifficulty.rawValue). Shall I start?"
+		} else if selectedGameChoice == .connectFour {
+			message = "Connect Four on \(selectedVoiceGameDifficulty.rawValue). Shall I start?"
+		} else if selectedGameChoice == .crossword {
+			message = "Crossword on \(selectedVoiceGameDifficulty.rawValue), using our open word dictionary. Shall I start?"
+		} else if selectedGameChoice == .puzzle {
 			let mateCount = spokenMateCount(selectedPuzzleMate.mateCount)
-			setupMessage = "You chose puzzle mode: mate in \(mateCount). Shall I start?"
+			message = "Chess puzzle, mate in \(mateCount). Shall I start?"
 		} else {
 			let color = selectedGameChoice == .random ? "a random colour" : selectedGameChoice.rawValue.lowercased()
 			let opponent: String
@@ -1565,10 +2100,9 @@ final class GameCoordinator: ObservableObject {
 			} else {
 				opponent = "level \(selectedDifficulty.rawValue) Stockfish, full strength"
 			}
-			setupMessage = "You will play as \(color) against \(opponent). Shall I start?"
+			message = "You will play chess as \(color) against \(opponent). Shall I start?"
 		}
-		currentState = .speakingResponse(setupMessage)
-		synthesizer.speak(setupMessage)
+		speakSetupPrompt(message, stage: .confirmation)
 	}
 	
 	private func retryListeningAfterInvalidMove() {
@@ -1610,9 +2144,9 @@ final class GameCoordinator: ObservableObject {
 				guard case .thinking = currentState,
 					  let san = engine.sanForUCIMove(uciMove) else { return }
 				let message = "One suggestion is \(engine.spokenRepresentation(for: san))."
-				lastComputerAnnouncement = message
-				currentState = .speakingResponse(message)
-				synthesizer.speak(message)
+				lastHintAnnouncement = message
+				announce(message)
+				persistCheckpoint()
 			} catch {
 				guard case .thinking = currentState else { return }
 				let message = "I couldn't find a suggestion right now. Try again."
@@ -1623,8 +2157,8 @@ final class GameCoordinator: ObservableObject {
 		}
 	}
 
-	func repeatLastMoveAnnouncement() {
-		guard let announcement = lastMoveAnnouncement else {
+	private func repeatHintOrMove() {
+		guard let announcement = lastHintAnnouncement ?? lastMoveAnnouncement else {
 			let message = "I haven't announced a move yet."
 			currentState = .speakingResponse(message)
 			synthesizer.speak(message)
@@ -1682,15 +2216,14 @@ final class GameCoordinator: ObservableObject {
 		}
 	}
 
-	private func announceAIMove(_ aiMove: (san: String, start: Square, end: Square), respondingTo playerSan: String?) {
+	private func announceAIMove(_ aiMove: Move, respondingTo playerSan: String?) {
 		moveHistory.append("AI: \(aiMove.san)")
-		let assistance = selectedDifficulty.assistanceLevel
+		pendingAIMoveEarcon = aiMove.earcon
+		let assistance = effectiveAssistance
 		let moveAnnouncement = engine.computerMoveAnnouncement(for: aiMove.san, from: aiMove.start, assistance: assistance)
 		lastMoveAnnouncement = moveAnnouncement
 		if finishGameIfNeeded(moveAnnouncement: moveAnnouncement) { return }
-		pendingDangerAnnouncement = engine.immediateDangerAnnouncement(
-			for: playerColor == .white ? .white : .black, assistance: assistance
-		)
+		pendingDangerAnnouncement = currentDangers().first { !announcedDangerSquares.contains($0.square) }
 
 		let playerAnnouncement = playerSan.map { "You played \(engine.spokenRepresentation(for: $0)). " } ?? ""
 		let speechText = playerAnnouncement + moveAnnouncement
@@ -1698,6 +2231,30 @@ final class GameCoordinator: ObservableObject {
 		currentState = .speakingResponse(speechText)
 		persistCheckpoint()
 		synthesizer.speak(speechText)
+	}
+
+	private func currentDangers() -> [ChessEngineManager.ImmediateDanger] {
+		let color: Piece.Color = playerColor == .white ? .white : .black
+		// Track all continuing threats even when the chosen assist level hides some,
+		// so changing settings does not repeat a warning already given.
+		guard let threats = engine.immediateDangers(for: color, assistance: .one) else {
+			return []
+		}
+		announcedDangerSquares.formIntersection(threats.map(\.square))
+		return threats.filter {
+			effectiveAssistance.warnsOfDanger(pieceValue: engine.pieceValue($0.victim.kind), materialLoss: $0.materialLoss)
+		}
+	}
+
+	private func announcePendingDanger() -> Bool {
+		guard let danger = pendingDangerAnnouncement else { return false }
+		pendingDangerAnnouncement = nil
+		announcedDangerSquares.insert(danger.square)
+		let announcement = danger.announcement
+		currentState = .speakingResponse(announcement)
+		persistCheckpoint()
+		synthesizer.speak(announcement)
+		return true
 	}
 	
 	private func finishGameIfNeeded(moveAnnouncement: String? = nil) -> Bool {
@@ -1719,16 +2276,22 @@ final class GameCoordinator: ObservableObject {
 	}
 
 	private func handleSpeechFinished() {
+		if settingsPresented {
+			if case .speakingResponse = currentState { startPlayerTurn() }
+			return
+		}
+		if let earcon = pendingAIMoveEarcon {
+			pendingAIMoveEarcon = nil
+			synthesizer.playEarcon(earcon) { [weak self] in
+				self?.handleSpeechFinished()
+			}
+			return
+		}
 		switch currentState {
 		case .speakingResponse where pendingSessionConfirmation != nil:
 			startPlayerTurn()
 		case .speakingResponse:
-			if let announcement = pendingDangerAnnouncement {
-				pendingDangerAnnouncement = nil
-				currentState = .speakingResponse(announcement)
-				synthesizer.speak(announcement)
-				return
-			}
+			if announcePendingDanger() { return }
 			if boardReadAfterPuzzleRestore {
 				boardReadAfterPuzzleRestore = false
 				beginBoardRead(purpose: .callout, mateIn: nil)

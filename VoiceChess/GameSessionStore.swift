@@ -1,4 +1,5 @@
 import Foundation
+import ChessKit
 
 enum SavedGameMode: String, Codable {
 	case standard
@@ -15,6 +16,8 @@ struct SavedGameSnapshot: Codable {
 	let moveHistory: [String]
 	let lastComputerAnnouncement: String?
 	let lastMoveAnnouncement: String?
+	let lastHintAnnouncement: String?
+	let announcedDangerSquares: Set<Square>?
 	let puzzleID: String?
 	let puzzleSolutionIndex: Int
 	let puzzleSolved: Bool
@@ -23,6 +26,11 @@ struct SavedGameSnapshot: Codable {
 	let gameOverMessage: String?
 
 	var isFinished: Bool { puzzleSolved || gameOverMessage != nil }
+}
+
+struct SavedVoiceGameSnapshot: Codable {
+	let game: VoiceGame
+	let history: [String]
 }
 
 final class GameSessionStore {
@@ -48,13 +56,19 @@ final class GameSessionStore {
 		defaults.set(ids.sorted(), forKey: completedPuzzlesKey)
 	}
 
-	func saveCheckpoint(_ snapshot: SavedGameSnapshot) {
-		defaults.set(try? JSONEncoder().encode(snapshot), forKey: checkpointKey)
+	func saveCheckpoint(_ snapshot: some Encodable) {
+		guard let data = try? JSONEncoder().encode(snapshot) else { return }
+		defaults.set(data, forKey: checkpointKey)
 	}
 
 	func loadCheckpoint() -> SavedGameSnapshot? {
 		guard let data = defaults.data(forKey: checkpointKey) else { return nil }
 		return try? JSONDecoder().decode(SavedGameSnapshot.self, from: data)
+	}
+
+	func loadVoiceGameCheckpoint() -> SavedVoiceGameSnapshot? {
+		guard let data = defaults.data(forKey: checkpointKey) else { return nil }
+		return try? JSONDecoder().decode(SavedVoiceGameSnapshot.self, from: data)
 	}
 
 	func clearCheckpoint() {

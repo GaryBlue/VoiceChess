@@ -25,16 +25,56 @@ struct SpokenMoveMatcherChecks {
 			let scores = matcher.scores(for: text, candidates: moves)
 			precondition(scores.min { $0.value < $1.value }?.key == expected, "\(text): \(scores)")
 		}
+		for (text, san) in [("Castle king side.", "O-O"), ("castle kingside", "O-O"),
+							("castle queen side", "O-O-O"), ("castle queen's side", "O-O-O")] {
+			precondition(MoveParser.completeLegacySAN(text) == san, text)
+		}
+		let kingside = SpokenMoveCandidate(uci: "e1g1", piece: "King", captures: false)
+		precondition(matcher.scores(for: "castle king sighed", candidates: [kingside])["e1g1"] == 0)
 		let uncertain = matcher.scores(for: "boot two-eighty-five", candidates: moves)["a1a5"]!
 		precondition(uncertain > SpokenMoveMatcher.automaticCost)
 		let exact = matcher.scores(for: "rook to A5", candidates: moves)["a1a5"]!
 		precondition(exact + SpokenMoveMatcher.alternativeCost < uncertain)
 
+		let britishDictionary = URL(fileURLWithPath: "Tests/Fixtures/britfone.csv")
+		let d4 = SpokenMoveCandidate(uci: "d2d4", piece: "pawn", captures: false)
+		let a4 = SpokenMoveCandidate(uci: "a2a4", piece: "pawn", captures: false)
+		let qe2 = SpokenMoveCandidate(uci: "d1e2", piece: "queen", captures: false)
+		precondition(matcher.scores(for: "hint", candidates: [qe2]).isEmpty)
+		precondition(matcher.scores(for: "four", candidates: [d4]).isEmpty)
+		guard let a4Score = matcher.scores(for: "I fall", candidates: [a4])["a2a4"] else {
+			preconditionFailure("Expected an adjacent AY sound and rank to qualify for A4 confirmation.")
+		}
+		precondition(a4Score > SpokenMoveMatcher.automaticCost)
+		precondition(matcher.scores(for: "I bought four", candidates: [a4]).isEmpty)
+		guard let defaultScore = matcher.scores(for: "default", candidates: moves + [d4])["d2d4"] else {
+			preconditionFailure("Expected default to match D4 for confirmation.")
+		}
+		precondition(defaultScore == 0.8 && defaultScore > SpokenMoveMatcher.automaticCost)
+		guard let connectorScore = matcher.scores(for: "pawn to default please", candidates: [d4])["d2d4"] else {
+			preconditionFailure("Expected a move phrase with a connector to qualify for confirmation.")
+		}
+		precondition(connectorScore > 0.56 && connectorScore > SpokenMoveMatcher.automaticCost)
+		precondition(matcher.closestPhrase(to: "default", candidates: ["d4"], maximumCost: 0.6) { [$0] } == nil)
+		for localeIdentifier in ["en_GB", "en-GB"] {
+			let british = SpokenMoveMatcher(dictionaryURL: url, localeIdentifier: localeIdentifier,
+											britishDictionaryURL: britishDictionary)
+			precondition(british.closestPhrase(to: "default", candidates: ["d4"], maximumCost: 0.6) { [$0] } == "d4")
+			guard let shortPhraseScore = british.scores(for: "default", candidates: [d4])["d2d4"] else {
+				preconditionFailure("Expected the four-phoneme UK D4 to qualify for confirmation.")
+			}
+			precondition(shortPhraseScore == 0.5 && shortPhraseScore > SpokenMoveMatcher.automaticCost)
+			precondition(british.scores(for: "d4", candidates: [d4])["d2d4"] == 0)
+		}
+		precondition(!SpokenMoveMatcher.usesBritishPronunciations(for: "en_US"))
+
 		let secondRook = SpokenMoveCandidate(uci: "h5a5", piece: "rook", captures: false)
 		let ambiguous = matcher.scores(for: "boot two-eighty-five", candidates: moves + [secondRook])
 		precondition(ambiguous["a1a5"] == ambiguous["h5a5"])
 		for text in ["buy me five coffees", "buy me five", "look at five", "take five", "turn off the light", "good morning"] {
-			precondition(matcher.scores(for: text, candidates: moves).isEmpty, text)
+			precondition(matcher.scores(for: text, candidates: moves).values.allSatisfy {
+				$0 > SpokenMoveMatcher.automaticCost
+			}, text)
 		}
 		let colours = ["black", "white"]
 		precondition(matcher.closestWord(to: "back", candidates: colours) { [$0] } == "black")

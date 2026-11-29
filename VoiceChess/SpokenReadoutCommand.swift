@@ -1,10 +1,11 @@
 import ChessKit
+import Foundation
 
 enum SpokenReadoutCommand: Equatable {
 	case board
 	case rank(Int)
 	case pieces(Piece.Color, Piece.Kind)
-	case moves
+	case moves(limit: Int?)
 	case invalidRank
 	case invalidPieces
 
@@ -25,13 +26,15 @@ enum SpokenReadoutCommand: Equatable {
 	static func match(
 		_ transcripts: [String],
 		matcher: SpokenMoveMatcher = .shared,
-		allowIncomplete: Bool = false
+		allowIncomplete: Bool = false,
+		exactOnly: Bool = false
 	) -> Self? {
 		let readings = transcripts.prefix(8).map {
 			trimmed($0.lowercased().matches(of: #/-?[0-9]+|[a-z]+/#).map(\.output), of: "please")
 		}
 		// Prefer a literal command from any transcription before making phonetic guesses.
 		if let exact = readings.lazy.compactMap({ command(in: $0) }).first { return exact }
+		guard !exactOnly else { return nil }
 		if let phonetic = readings.lazy.compactMap({ command(in: $0, matcher: matcher) }).first { return phonetic }
 		guard allowIncomplete, let words = readings.first, let prefix = prefixes.first(where: { words.starts(with: $0) })
 		else { return nil }
@@ -87,10 +90,17 @@ enum SpokenReadoutCommand: Equatable {
 		let words = arguments.first == "the" ? arguments.dropFirst() : arguments
 		guard let first = words.first else { return nil }
 		let names: [(command: Self, spellings: [String])] = [
-			(.board, ["board", "board position"]), (.moves, ["moves", "move history"])
+			(.board, ["board", "board position"]), (.moves(limit: nil), ["moves", "move history"])
 		]
 		let phrase = words.joined(separator: " ")
 		if let name = names.first(where: { $0.spellings.contains(phrase) }) { return name.command }
+
+		if first == "last" {
+			guard words.last == "move" || words.last == "moves" else { return nil }
+			let countWords = words.dropFirst().dropLast()
+			guard let limit = moveCount(countWords), limit > 0 else { return nil }
+			return .moves(limit: limit)
+		}
 
 		let isRank = first == "rank"
 			|| matcher?.closestPhrase(to: String(first), candidates: ["rank"], maximumCost: 0.30) { [$0] } != nil
@@ -109,6 +119,21 @@ enum SpokenReadoutCommand: Equatable {
 			  let colour = matchWord(first, against: Piece.Color.allCases, matcher: matcher, spellings: { [$0.description.lowercased()] }),
 			  let kind = matchWord(last, against: Piece.Kind.allCases, matcher: matcher, spellings: pieceNames) else { return nil }
 		return .pieces(colour, kind)
+	}
+
+	private static func moveCount(_ words: ArraySlice<Substring>) -> Int? {
+		if words.count == 1, let word = words.first, let count = Int(word) { return count }
+		let phrase = words.filter { $0 != "and" }.joined(separator: " ")
+		let formatter = NumberFormatter()
+		formatter.locale = Locale(identifier: "en_US")
+		formatter.numberStyle = .spellOut
+		// The transcript tokenizer drops hyphens that the English formatter expects.
+		let compoundTens = #/(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety) (one|two|three|four|five|six|seven|eight|nine)\b/#
+		let spelling = phrase.replacing(compoundTens) { "\($0.1)-\($0.2)" }
+		guard let number = formatter.number(from: spelling),
+			  let count = Int(number.stringValue),
+			  formatter.string(from: number) == spelling else { return nil }
+		return count
 	}
 
 	private static func rankNumber(_ word: Substring, matcher: SpokenMoveMatcher?) -> Int? {

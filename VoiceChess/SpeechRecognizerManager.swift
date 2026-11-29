@@ -4,24 +4,63 @@ import AVFoundation
 import Accelerate
 
 final class SpeechRecognizerManager {
+	enum Backend: String {
+		case speechTranscriber = "SpeechTranscriber"
+		case legacy = "SFSpeechRecognizer (fallback)"
+	}
+
+	static func configure(_ request: SFSpeechRecognitionRequest, contextualStrings: [String], offlineOnly: Bool = false) {
+		request.shouldReportPartialResults = true
+		request.taskHint = .dictation
+		request.contextualStrings = Array(contextualStrings.prefix(100))
+		request.requiresOnDeviceRecognition = offlineOnly
+	}
+
+	var offlineOnly = AppSettings.shared.offlineOnly {
+		didSet {
+			guard oldValue != offlineOnly else { return }
+			stopListening()
+			useFallback = false
+		}
+	}
+
+	private func checkLegacyPolicy(_ recognizer: SFSpeechRecognizer) throws {
+		guard AppSettings.allowsLegacyRecognition(offlineOnly: offlineOnly,
+											 supportsOnDevice: recognizer.supportsOnDeviceRecognition) else {
+			throw RecordingError("Offline speech recognition is unavailable for this device or language. Use Settings to turn offline-only recognition off, or download language support while connected.")
+		}
+	}
+
+	nonisolated static func rankedTranscripts(_ result: SFSpeechRecognitionResult) -> [String] {
+		var seen = Set<String>()
+		return ([result.bestTranscription] + result.transcriptions).map(\.formattedString)
+			.filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
+	}
+
 	private let recognizer = SFSpeechRecognizer()
 	private var request: SFSpeechAudioBufferRecognitionRequest?
 	private var task: SFSpeechRecognitionTask?
+	private var liveTranscription: LiveSpeechTranscription?
 	private var engine: AVAudioEngine?
 	private var activeCaptureID: UUID?
+	private var useFallback = false
+	private var m_debugString: String?
+	private(set) var backend: Backend?
 
-	nonisolated func requestPermissions() async -> Bool {
-		let authorized = await withCheckedContinuation { continuation in
-			SFSpeechRecognizer.requestAuthorization { status in
-				continuation.resume(returning: status == .authorized)
-			}
-		}
-		guard authorized else { return false }
+	nonisolated func requestMicrophonePermission() async -> Bool {
 		#if os(macOS)
 		return await AVCaptureDevice.requestAccess(for: .audio)
 		#else
 		return await AVAudioApplication.requestRecordPermission()
 		#endif
+	}
+
+	private nonisolated func requestSpeechRecognitionPermission() async -> Bool {
+		await withCheckedContinuation { continuation in
+			SFSpeechRecognizer.requestAuthorization { status in
+				continuation.resume(returning: status == .authorized)
+			}
+		}
 	}
 
 	var microphoneName: String {
@@ -36,41 +75,116 @@ final class SpeechRecognizerManager {
 						onLevel: @escaping @MainActor (Float) -> Void,
 						onResult: @escaping ([String], Bool, Error?) -> Void) async throws {
 		stopListening()
-		guard let recognizer, recognizer.isAvailable else {
-			throw RecordingError("Speech recognition is unavailable.")
-		}
+		let captureID = UUID()
+		activeCaptureID = captureID
 		do {
-			try await AudioSessionManager.shared.activate(.recording)
-		} catch is CancellationError {
-			throw CancellationError()
+			if let transcriber = try await prepareSpeechTranscriber() {
+				try checkCapture(captureID)
+				do {
+					try await startCapture(captureID, transcriber: transcriber, contextualStrings: contextualStrings,
+										   onLevel: onLevel, onResult: onResult)
+					return
+				} catch is CancellationError {
+					throw CancellationError()
+				} catch {
+					try checkCapture(captureID)
+					useFallback = true
+					releaseCapture()
+					print("SpeechTranscriber could not start: \(error.localizedDescription)")
+				}
+			}
+			try checkCapture(captureID)
+			guard let recognizer, recognizer.isAvailable else {
+				throw RecordingError("Speech recognition is unavailable.")
+			}
+			try checkLegacyPolicy(recognizer)
+			let authorized = await requestSpeechRecognitionPermission()
+			try checkCapture(captureID)
+			guard authorized else {
+				throw RecordingError("Allow Speech Recognition in Settings to use the fallback recognizer.")
+			}
+			try await startCapture(captureID, transcriber: nil, contextualStrings: contextualStrings,
+								   onLevel: onLevel, onResult: onResult)
 		} catch {
-			AudioSessionManager.shared.end(.recording)
+			if activeCaptureID == captureID { stopListening() }
 			throw error
 		}
+	}
+
+	private func prepareSpeechTranscriber() async throws -> SpeechTranscriber? {
+		guard !useFallback, SpeechTranscriber.isAvailable,
+			  let locale = await SpeechTranscriber.supportedLocale(equivalentTo: recognizer?.locale ?? .current) else {
+			return nil
+		}
+		try Task.checkCancellation()
+		let transcriber = SpeechTranscriber(locale: locale, transcriptionOptions: [],
+											reportingOptions: [.alternativeTranscriptions, .volatileResults], attributeOptions: [])
+		do {
+			if let installation = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+				try await installation.downloadAndInstall()
+			}
+			try Task.checkCancellation()
+			return transcriber
+		} catch {
+			try Task.checkCancellation()
+			useFallback = true
+			print("SpeechTranscriber model is unavailable: \(error.localizedDescription)")
+			return nil
+		}
+	}
+
+	private func checkCapture(_ captureID: UUID) throws {
+		try Task.checkCancellation()
+		guard activeCaptureID == captureID else { throw CancellationError() }
+	}
+
+	private func startCapture(_ captureID: UUID, transcriber: SpeechTranscriber?, contextualStrings: [String],
+							  onLevel: @escaping @MainActor (Float) -> Void,
+							  onResult: @escaping ([String], Bool, Error?) -> Void) async throws {
+		try await AudioSessionManager.shared.activate(.recording)
+		try checkCapture(captureID)
 		let engine = AVAudioEngine()
 		let input = engine.inputNode
 		let format = input.outputFormat(forBus: 0)
 		guard format.sampleRate > 0, format.channelCount > 0 else {
-			AudioSessionManager.shared.end(.recording)
 			throw RecordingError("Connect or select a microphone and try again.")
 		}
 
-		let request = SFSpeechAudioBufferRecognitionRequest()
-		request.shouldReportPartialResults = true
-		request.taskHint = .dictation
-		request.contextualStrings = Array(contextualStrings.prefix(100))
-		request.requiresOnDeviceRecognition = false
-		self.request = request
-		let captureID = UUID()
-		activeCaptureID = captureID
-		do {
-			try input.installAudioTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] audio, _ in
-				guard audio.frameLength > 0 else { return }
+		if let transcriber {
+			let live = try await LiveSpeechTranscription(transcriber: transcriber, inputFormat: format) { [weak self] readings, finished, error in
+				guard let self, activeCaptureID == captureID, backend == .speechTranscriber else { return }
+				if let error {
+					fallBackAfterTranscriptionFailure()
+					print("SpeechTranscriber failed: \(error.localizedDescription)")
+				}
+				onResult(readings, finished, error)
+			}
+			try checkCapture(captureID)
+			liveTranscription = live
+			backend = .speechTranscriber
+		} else if let recognizer {
+			try checkLegacyPolicy(recognizer)
+			let request = SFSpeechAudioBufferRecognitionRequest()
+			Self.configure(request, contextualStrings: contextualStrings, offlineOnly: offlineOnly)
+			self.request = request
+			backend = .legacy
+			task = recognizer.recognitionTask(with: request) { [weak self, weak request] result, error in
 				DispatchQueue.main.async {
-					guard let self, self.activeCaptureID == captureID, let request = self.request else { return }
-					let buffer = AVAudioPCMBuffer(copying: audio)
-					request.append(buffer)
-					guard let channels = buffer.floatChannelData else { return }
+					guard let self, let request, self.request === request, self.activeCaptureID == captureID else { return }
+					let finished = result?.isFinal == true || error != nil || self.m_debugString != nil
+					let readings = if let debug = self.m_debugString { debug.isEmpty ? [] : [debug] }
+						else { result.map(Self.rankedTranscripts) ?? [] }
+					onResult(readings, finished, error)
+				}
+			}
+		}
+
+		try input.installAudioTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] audio, _ in
+			guard audio.frameLength > 0 else { return }
+			DispatchQueue.main.async {
+				guard let self, self.activeCaptureID == captureID, self.engine != nil else { return }
+				let buffer = AVAudioPCMBuffer(copying: audio)
+				if let channels = buffer.floatChannelData {
 					var rms: Float = 0
 					for channel in 0..<Int(buffer.format.channelCount) {
 						var channelRMS: Float = 0
@@ -79,43 +193,35 @@ final class SpeechRecognizerManager {
 					}
 					onLevel(20 * log10(max(rms, 0.000001)))
 				}
+				self.liveTranscription?.append(buffer)
+				self.request?.append(buffer)
 			}
-		} catch {
-			stopListening()
-			throw error
 		}
 		self.engine = engine
-
-		task = recognizer.recognitionTask(with: request) { [weak self, weak request] result, error in
-			DispatchQueue.main.async {
-				guard let self, let request, self.request === request else { return }
-				let finished = result?.isFinal == true || error != nil || self.m_debugString != nil
-				let readings = if self.m_debugString != nil { [ self.m_debugString! ] } else { result.map { [$0.bestTranscription.formattedString] + $0.transcriptions.map(\.formattedString) } ?? [] }
-				var seen = Set<String>()
-				onResult(readings.filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }, finished, error)
-			}
-		}
 		engine.prepare()
-		do {
-			try engine.start()
-		} catch {
-			stopListening()
-			throw error
-		}
+		try engine.start()
+		liveTranscription?.start()
 	}
-	private var m_debugString: String?
+
+	@discardableResult
+	func fallBackAfterTranscriptionFailure() -> Bool {
+		guard backend == .speechTranscriber else { return false }
+		useFallback = true
+		return true
+	}
+
+	private func stopMicrophone() {
+		engine?.stop()
+		engine?.inputNode.removeTap(onBus: 0)
+		self.engine = nil
+		AudioSessionManager.shared.end(.recording)
+	}
 
 	func finishAudio() {
-		activeCaptureID = nil
-		guard let engine else {
-			AudioSessionManager.shared.end(.recording)
-			return
-		}
-		engine.stop()
-		engine.inputNode.removeTap(onBus: 0)
-		self.engine = nil
+		guard engine != nil else { return }
+		stopMicrophone()
 		request?.endAudio()
-		AudioSessionManager.shared.end(.recording)
+		liveTranscription?.finish()
 	}
 
 	func resetCapture() {
@@ -123,14 +229,23 @@ final class SpeechRecognizerManager {
 	}
 
 	func stopListening() {
-		finishAudio()
+		activeCaptureID = nil
+		releaseCapture()
+	}
+
+	private func releaseCapture() {
+		backend = nil
+		stopMicrophone()
+		request?.endAudio()
 		request = nil
 		task?.cancel()
 		task = nil
+		liveTranscription?.cancel()
+		liveTranscription = nil
 	}
 }
 
-private struct RecordingError: LocalizedError {
+struct RecordingError: LocalizedError {
 	let errorDescription: String?
 	init(_ message: String) { errorDescription = message }
 }

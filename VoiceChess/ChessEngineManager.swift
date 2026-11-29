@@ -1,6 +1,17 @@
 import Foundation
 import ChessKit
 
+extension AssistSetting {
+	func resolved(for difficulty: ChessDifficulty) -> AssistanceLevel {
+		switch self {
+		case .auto: difficulty.assistanceLevel
+		case .full: .one
+		case .some: .two
+		case .none: .three
+		}
+	}
+}
+
 enum AssistanceLevel {
 	case one, two, three
 
@@ -201,7 +212,7 @@ final class ChessEngineManager {
 			"promote to knight", "board", "repeat", "undo", "hint", "suggest a move", "new game", "random", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
 			"level one", "level two", "level three", "level four", "level five", "level six", "level seven", "level eight", "level nine", "level ten", "level eleven", "level twelve", "yes", "no",
 			"puzzle", "puzzle mode", "mate in one", "mate in two", "mate in three", "next puzzle", "continue", "repeat", "cancel",
-			"call out the board", "call out the moves", "read the moves", "revert to move", "where is the", "where are the",
+			"call out the board", "call out the moves", "call out the last", "read the moves", "revert to move", "where is the", "where are the",
 			"call out rank", "tell me", "tell me where", "show me", "move history", "the black bishops"
 		]
 		let allPhrases = commonPhrases + legalCapturePhrases.sorted() + destinations.sorted()
@@ -271,8 +282,26 @@ final class ChessEngineManager {
 		return pieces.isEmpty ? "Rank \(rank) is empty." : "Rank \(rank): \(pieces.joined(separator: "; "))."
 	}
 
-	/// Describes the most costly immediate capture for each piece at risk.
-	func immediateDangerAnnouncement(for playerColor: Piece.Color, assistance: AssistanceLevel) -> String? {
+	struct ImmediateDanger {
+		let victim: Piece
+		let attacker: Piece
+		let canRecapture: Bool
+		let materialLoss: Int
+
+		var square: Square { victim.square }
+
+		var announcement: String {
+			let warning = "Your \(victim.kind) on \(square.notation.uppercased()) is in danger. My \(attacker.kind) on \(attacker.square.notation.uppercased()) can take it."
+			if canRecapture {
+				return "\(warning) You can take it back, but you would lose your \(victim.kind) for my \(attacker.kind)."
+			}
+			return "\(warning) You can't take it back."
+		}
+	}
+
+	/// Ranks the most costly immediate capture for each piece at risk.
+	/// Returns nil when the position is outside the conditions for warnings.
+	func immediateDangers(for playerColor: Piece.Color, assistance: AssistanceLevel) -> [ImmediateDanger]? {
 		guard assistance != .three, board.position.sideToMove == playerColor,
 			  case .active = board.state else { return nil }
 
@@ -282,7 +311,7 @@ final class ChessEngineManager {
 		fields[3] = "-"
 		guard let position = Position(fen: fields.joined(separator: " ")) else { return nil }
 		let opponentBoard = Board(position: position)
-		var threats: [Square: (victim: Piece, attacker: Piece, canRecapture: Bool, materialLoss: Int)] = [:]
+		var threats: [Square: ImmediateDanger] = [:]
 		for attackerSquare in Square.allCases {
 			guard let attacker = board.position.piece(at: attackerSquare),
 				  attacker.color == playerColor.opposite else { continue }
@@ -310,24 +339,18 @@ final class ChessEngineManager {
 				let materialLoss = canRecapture ? value - attackerValue : value + promotionGain
 				guard assistance.warnsOfDanger(pieceValue: value, materialLoss: materialLoss),
 					  materialLoss > (threats[target]?.materialLoss ?? 0) else { continue }
-				threats[target] = (victim, attacker, canRecapture, materialLoss)
+				threats[target] = ImmediateDanger(victim: victim, attacker: attacker, canRecapture: canRecapture,
+											  materialLoss: materialLoss)
 			}
 		}
 
-		guard !threats.isEmpty else { return nil }
 		return threats.values.sorted {
 			if $0.materialLoss != $1.materialLoss { return $0.materialLoss > $1.materialLoss }
-			return $0.victim.square.notation < $1.victim.square.notation
-		}.map { threat in
-			let warning = "Your \(threat.victim.kind) on \(threat.victim.square.notation.uppercased()) is in danger. My \(threat.attacker.kind) on \(threat.attacker.square.notation.uppercased()) can take it."
-			if threat.canRecapture {
-				return "\(warning) You can take it back, but you would lose your \(threat.victim.kind) for my \(threat.attacker.kind)."
-			}
-			return "\(warning) You can't take it back."
-		}.joined(separator: " ")
+			return $0.square.notation < $1.square.notation
+		}
 	}
 
-	private func pieceValue(_ kind: Piece.Kind) -> Int {
+	func pieceValue(_ kind: Piece.Kind) -> Int {
 		switch kind {
 		case .pawn: 1
 		case .knight, .bishop: 3
@@ -348,34 +371,34 @@ final class ChessEngineManager {
 	}
 
 	/// Validates and executes a parsed SAN string (e.g. "e4", "Nf3", "Bxf7+")
-	func makePlayerMove(_ san: String) -> Bool {
+	func makePlayerMove(_ san: String) -> Move? {
 		// Spoken pawn captures often omit the pawn's starting file ("takes d4").
 		// Infer it only when exactly one legal pawn can capture that destination.
 		if san.hasPrefix("x") {
-			guard let expanded = inferredPawnCaptureSAN(san) else { return false }
+			guard let expanded = inferredPawnCaptureSAN(san) else { return nil }
 			return makePlayerMove(expanded)
 		}
 
 		// 1. Parse SAN into Move for the current board position
 		guard let move = Move(san: san, position: board.position) else {
-			return false
+			return nil
 		}
 		
 		// 2. Verify destination square is legal for piece at start square
 		let legalTargets = board.legalMoves(forPieceAt: move.start)
 		guard legalTargets.contains(move.end) else {
-			return false
+			return nil
 		}
 		
 		// 3. Apply move to board
-		guard move.piece.color == board.position.sideToMove else { return false }
+		guard move.piece.color == board.position.sideToMove else { return nil }
 		let previousBoard = board
-		guard let applied = board.move(pieceAt: move.start, to: move.end) else { return false }
+		guard let applied = board.move(pieceAt: move.start, to: move.end) else { return nil }
 		previousBoards.append(previousBoard)
 		if case .promotion = board.state {
-			board.completePromotion(of: applied, to: move.promotedPiece?.kind ?? .queen)
+			return board.completePromotion(of: applied, to: move.promotedPiece?.kind ?? .queen)
 		}
-		return true
+		return applied
 	}
 
 	/// Returns a spoken explanation only when the move's intent identifies a clear cause.
@@ -413,6 +436,10 @@ final class ChessEngineManager {
 
 		let sanText = text.replacingOccurrences(of: "+", with: "")
 			.replacingOccurrences(of: "#", with: "")
+		if sanText == "O-O" || sanText == "O-O-O",
+		   let move = Move(san: sanText, position: board.position), case .castle(let castling) = move.result {
+			return illegalCastlingExplanation(castling)
+		}
 		guard sanText.count >= 2 else { return nil }
 		let destinationText = String(sanText.suffix(2)).lowercased()
 		let destination = Square(destinationText)
@@ -479,6 +506,49 @@ final class ChessEngineManager {
 			return "No \(pieceKind) from \(disambiguation) can legally move to \(destinationText.uppercased())."
 		}
 		return "No \(pieceKind) can legally move to \(destinationText.uppercased())."
+	}
+
+	private func illegalCastlingExplanation(_ castling: Castling) -> String? {
+		let legalKingMoves = board.legalMoves(forPieceAt: castling.kingStart)
+		guard !legalKingMoves.contains(castling.kingEnd) else { return nil }
+		let color = board.position.sideToMove
+		var fields = board.position.fen.split(separator: " ").map(String.init)
+		let rights = fields[2]
+		// ChessKit's FEN initializer computes check against the opposite side.
+		// Use the opponent's turn to identify check on the player's king.
+		fields[1] = color == .white ? "b" : "w"
+		fields[3] = "-"
+		if let analysisPosition = Position(fen: fields.joined(separator: " ")) {
+			switch Board(position: analysisPosition).state {
+			case .check(let checked), .checkmate(let checked):
+				if checked == color { return "Your king is in check, so you can't castle." }
+			default:
+				break
+			}
+		}
+
+		let kingside = castling.kingEnd.file == .g
+		let side = kingside ? "kingside" : "queenside"
+		let right = color == .white ? (kingside ? "K" : "Q") : (kingside ? "k" : "q")
+		guard rights.contains(right),
+			  let king = board.position.piece(at: castling.kingStart), king.kind == .king, king.color == color,
+			  let rook = board.position.piece(at: castling.rookStart), rook.kind == .rook, rook.color == color else {
+			return "You no longer have the right to castle \(side)."
+		}
+
+		let kingFile = castling.kingStart.file.number
+		let rookFile = castling.rookStart.file.number
+		let rank = castling.kingStart.rank.value
+		let path = ((min(kingFile, rookFile) + 1)..<max(kingFile, rookFile)).map {
+			Square("\(Square.File($0).rawValue)\(rank)")
+		}
+		if let blocked = path.first(where: { board.position.piece(at: $0) != nil }) {
+			return "The square \(blocked.notation.uppercased()) between your king and rook is occupied."
+		}
+		if !legalKingMoves.contains(castling.rookEnd) {
+			return "Your king would pass through check on \(castling.rookEnd.notation.uppercased()), so you can't castle \(side)."
+		}
+		return "Your king would land in check on \(castling.kingEnd.notation.uppercased()), so you can't castle \(side)."
 	}
 
 	private func pseudoLegalMove(from start: Square, to end: Square, isCapture expectedCapture: Bool?) -> Bool {
@@ -616,7 +686,7 @@ final class ChessEngineManager {
 	}
 	
 	/// Applies a Stockfish UCI move (for example, `e7e8q`) to the shared board.
-	func applyAIMove(_ uciMove: String) -> (san: String, start: Square, end: Square)? {
+	func applyAIMove(_ uciMove: String) -> Move? {
 		let text = uciMove.lowercased()
 		guard text.count == 4 || text.count == 5 else { return nil }
 		let start = Square(String(text.prefix(2)))
@@ -640,7 +710,7 @@ final class ChessEngineManager {
 		if case .promotion = board.state {
 			move = board.completePromotion(of: move, to: promotion)
 		}
-		return (move.san, start, end)
+		return move
 	}
 
 	/// Converts a Stockfish UCI move to SAN without changing the current position.
@@ -901,12 +971,6 @@ extension ChessEngineManager {
 		   ranked.dropFirst().first.map({ $0.value - best.value > SpokenMoveMatcher.minimumLead }) ?? true {
 			return .play(san)
 		}
-		let phrase: String
-		if san.trimmingCharacters(in: CharacterSet(charactersIn: "+#")).count == 3, !san.contains("x"), !san.hasPrefix("O") {
-			phrase = "\(name) to \(uci.suffix(2).uppercased())"
-		} else {
-			phrase = spokenRepresentation(for: san)
-		}
-		return .confirm(uci: uci, phrase: phrase)
+		return .confirm(uci: uci, phrase: spokenRepresentation(for: san))
 	}
 }

@@ -1,7 +1,7 @@
 import Foundation
 
 struct MoveParser {
-	private static let numberWords = [
+	static let numberWords = [
 		"one": "1", "won": "1", "two": "2", "to": "2", "too": "2",
 		"three": "3", "four": "4", "for": "4", "five": "5",
 		"six": "6", "seven": "7", "eight": "8", "ate": "8"
@@ -50,12 +50,8 @@ struct MoveParser {
 		//}
 
 		let compact = words.joined()
-		switch compact {
-		case "before": return "b4"
-		case "castlekingside", "castleskingside", "castles", "oo": return "O-O"
-		case "castlequeenside", "castlesqueenside", "ooo": return "O-O-O"
-		default: break
-		}
+		if let notation = castlingSAN(compact) { return notation }
+		if compact == "before" { return "b4" }
 
 		var hasFile = false
 		var san = ""
@@ -68,6 +64,14 @@ struct MoveParser {
 				let last = word.last, "12345678".contains(last) { san += word }
 		}
 		return san + (promotion ?? "")
+	}
+
+	private static func castlingSAN(_ compact: String) -> String? {
+		switch compact {
+		case "castlekingside", "castleskingside", "castlekingsside", "castleskingsside", "castles", "oo": return "O-O"
+		case "castlequeenside", "castlesqueenside", "castlequeensside", "castlesqueensside", "ooo": return "O-O-O"
+		default: return nil
+		}
 	}
 
 	private static func extractPromotion(from words: inout [String]) -> String? {
@@ -122,6 +126,7 @@ extension MoveParser {
 			if token.count == 1, let rank = Int(token), (1...8).contains(rank) { return ranks[rank - 1] }
 			return token == "captures" ? "takes" : String(token)
 		}
+		if let notation = castlingSAN(words.joined()) { return notation }
 		let syntax = ["before", "castle", "castles", "kingside", "queenside", "o", "oo", "ooo",
 					  "from", "rank", "takes", "take", "capture", "move", "the", "please"]
 		guard words.allSatisfy({ word in
@@ -130,7 +135,6 @@ extension MoveParser {
 				|| (word.count == 2 && "abcdefgh".contains(word.first!) && "12345678".contains(word.last!))
 		}) else { return nil }
 		let san = parseSan(from: words.joined(separator: " "))
-		if san == "O-O" || san == "O-O-O" { return san }
 		guard san.range(of: #"^[KQRBN]?[a-h]?[1-8]?x?[a-h][1-8](=[QRBN])?$"#,
 						options: .regularExpression) != nil else { return nil }
 		return san

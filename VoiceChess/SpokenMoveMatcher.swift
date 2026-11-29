@@ -8,6 +8,11 @@ struct SpokenMoveCandidate {
 	let captures: Bool
 	var origin: String { String(uci.prefix(2)) }
 	var destination: String { String(uci.dropFirst(2).prefix(2)) }
+	var castlingPhrase: String? {
+		guard piece.lowercased() == "king", origin.first == "e", origin.last == destination.last,
+			  let file = destination.first, file == "c" || file == "g" else { return nil }
+		return file == "g" ? "castle king side" : "castle queen side"
+	}
 
 	func phrases(includeOrigin: Bool, includePromotion: Bool) -> [String] {
 		let square = destination
@@ -20,10 +25,7 @@ struct SpokenMoveCandidate {
 				if captures { phrases.append("\(piece) from \(source) takes \(square)") }
 			}
 		}
-		if piece == "king", origin.first == "e", ["c", "g"].contains(square.prefix(1)),
-		   origin.last == square.last {
-			phrases.append("castle " + (square.first == "g" ? "kingside" : "queenside"))
-		}
+		if let castlingPhrase { phrases.append(castlingPhrase) }
 		if uci.count == 5 {
 			let promotions: [Character: String] = ["q": "queen", "r": "rook", "b": "bishop", "n": "knight"]
 			guard let promoted = promotions[uci.last!] else { return [] }
@@ -40,18 +42,24 @@ struct SpokenMoveMatcher {
 	static let shared = SpokenMoveMatcher(dictionaryURL: Bundle.main.url(forResource: "cmudict", withExtension: "txt"))
 
 	// Scores are edits per expected phoneme. Transcript rank is a small tie-breaker.
-	private static let maximumCost = 0.44
-	private static let maximumCostWithMoveConnector = 0.56
-	private static let moveConnectors: Set<String> = ["to", "two", "too", "takes", "take", "captures", "capture"]
+	private static let maximumCost = 2.0
+	private static let destinationFileCost = 0.5
+	private static let destinationRankCost = 0.4
 	static let automaticCost = 0.18
 	static let minimumLead = 0.055
 	static let alternativeCost = 0.04
 
 	private let pronunciations: [Substring: Substring]
+	private let britishPronunciations: [String: String]
 	private let numbers: NumberFormatter
 	private let digitNames = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
 
-	init(dictionaryURL: URL?) {
+	static func usesBritishPronunciations(for localeIdentifier: String) -> Bool {
+		localeIdentifier.replacingOccurrences(of: "_", with: "-")
+			.lowercased().split(separator: "-").starts(with: ["en", "gb"])
+	}
+
+	init(dictionaryURL: URL?, localeIdentifier: String = "en_US", britishDictionaryURL: URL? = nil) {
 		let contents = dictionaryURL.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
 		var entries = [Substring: Substring]()
 		entries.reserveCapacity(130_000)
@@ -61,9 +69,44 @@ struct SpokenMoveMatcher {
 			if word.last != ")" { entries[word] = line[line.index(after: space)...] }
 		}
 		pronunciations = entries
+		let useBritish = Self.usesBritishPronunciations(for: localeIdentifier)
+		britishPronunciations = useBritish ? Self.loadBritishPronunciations(from: britishDictionaryURL) : [:]
 		numbers = NumberFormatter()
 		numbers.numberStyle = .spellOut
-		numbers.locale = Locale(identifier: "en_US")
+		numbers.locale = Locale(identifier: useBritish ? "en_GB" : "en_US")
+	}
+
+	private static let britishVowels = [
+		"iː": "IY", "i": "IY", "ɪ": "IH", "eɪ": "EY", "ɛ": "EH", "æ": "AE",
+		"ɐ": "AH", "ə": "AH", "ɑː": "AA", "ɒ": "OH", "ɔː": "AO",
+		"aʊ": "AW", "aɪ": "AY", "ʊ": "UH", "uː": "UW", "əʊ": "OW",
+		"ɔɪ": "OY", "ɜː": "ER", "ɪə": "IA", "ɛə": "EA", "ʊə": "UA"
+	]
+	private static let britishConsonants = [
+		"p": "P", "b": "B", "t": "T", "d": "D", "k": "K", "g": "G",
+		"f": "F", "v": "V", "θ": "TH", "ð": "DH", "s": "S", "z": "Z",
+		"ʃ": "SH", "ʒ": "ZH", "tʃ": "CH", "dʒ": "JH", "m": "M", "n": "N",
+		"ŋ": "NG", "l": "L", "w": "W", "j": "Y", "h": "HH", "ɹ": "R"
+	]
+
+	private static func loadBritishPronunciations(from url: URL?) -> [String: String] {
+		guard let url, let text = try? String(contentsOf: url, encoding: .utf8) else { return [:] }
+		var entries: [String: String] = [:]
+		for line in text.split(whereSeparator: \.isNewline) {
+			let fields = line.split(separator: ",", maxSplits: 1)
+			guard fields.count == 2 else { continue }
+			let word = fields[0].prefix { $0 != "(" }.lowercased()
+			guard entries[word] == nil else { continue }
+			let sounds = fields[1].split(separator: " ")
+			let phones = sounds.compactMap { sound -> String? in
+				let symbol = String(sound.drop(while: { $0 == "ˈ" || $0 == "ˌ" }))
+				guard let vowel = britishVowels[symbol] else { return britishConsonants[symbol] }
+				let stress = sound.first == "ˈ" ? "1" : sound.first == "ˌ" ? "2" : "0"
+				return vowel + stress
+			}
+			if !phones.isEmpty, phones.count == sounds.count { entries[word] = phones.joined(separator: " ") }
+		}
+		return entries
 	}
 
 	private func tokens(_ text: String) -> [String] {
@@ -74,6 +117,7 @@ struct SpokenMoveMatcher {
 	private struct Phone {
 		let symbol: Substring
 		let family: Int
+		var startsWord = false
 		var weak = false
 		var gapCost: Int { weak ? 1 : 2 }
 
@@ -89,14 +133,17 @@ struct SpokenMoveMatcher {
 			// A file is read as a letter name, including when dictated in isolation.
 			let spelling = word == "a" ? "ay" : word[...]
 			let file = MoveParser.fileWords[word]
-			guard let pronunciation = pronunciations[spelling] ?? file.flatMap({ pronunciations[$0[...]] }) else {
+			guard let pronunciation = britishPronunciations[String(spelling)].map({ $0[...] })
+				?? pronunciations[spelling] ?? file.flatMap({ pronunciations[$0[...]] }) else {
 				return nil
 			}
 			var lastVowel: Int?
+			let wordStart = result.count
 			for token in pronunciation.split(separator: " ") {
 				if token.first == "#" { break }
 				let symbol = token.prefix(while: { !$0.isNumber })
-				guard let phone = Self.phonemes[symbol] else { return nil }
+				guard var phone = Self.phonemes[symbol] else { return nil }
+				phone.startsWord = result.count == wordStart
 				result.append(phone)
 				if token.last?.isNumber == true {
 					// A later unstressed syllable is easier to insert or lose in dictation.
@@ -116,7 +163,12 @@ struct SpokenMoveMatcher {
 		var variants: [[String]] = [[]]
 		for word in words {
 			guard let value = Int(word) else {
-				for i in variants.indices { variants[i].append(word) }
+				let spelling: [String] = switch word {
+				case "kingside": ["king", "side"]
+				case "queenside": ["queen", "side"]
+				default: [word]
+				}
+				for i in variants.indices { variants[i].append(contentsOf: spelling) }
 				continue
 			}
 			guard word.count <= 3 else { return [] }
@@ -139,7 +191,7 @@ struct SpokenMoveMatcher {
 	}
 
 	// Related phonemes cost less to substitute. Each other edit costs one.
-	private static let soundGroups = ["IY IH EY EH AE", "AH AA AO AW AY", "UH UW OW OY", "ER R",
+	private static let soundGroups = ["IY IH EY EH AE IA EA", "AH AA AO AW AY OH", "UH UW OW OY UA", "ER R",
 									  "P B T D K G", "F V TH DH", "S Z SH ZH CH JH", "M N NG", "L W Y", "HH"]
 	private static let phonemes: [Substring: Phone] = {
 		var phones = [Substring: Phone]()
@@ -151,7 +203,7 @@ struct SpokenMoveMatcher {
 		return phones
 	}()
 
-	private func distance(_ heard: [Phone], _ expected: [Phone]) -> Double {
+	private func distance(_ heard: some Collection<Phone>, _ expected: [Phone]) -> Double {
 		var row = [0]
 		for target in expected { row.append(row.last! + target.gapCost) }
 		let expectedWeight = row.last!
@@ -166,6 +218,29 @@ struct SpokenMoveMatcher {
 			}
 		}
 		return Double(row[expected.count]) / Double(expectedWeight)
+	}
+
+	private func containsDestination(in reading: [Phone], file: [Phone], rank: [Phone]) -> Bool {
+		let shortestRank = max(2, rank.count - 1)
+		let lastRankStart = reading.count - shortestRank
+		guard lastRankStart >= file.count else { return false }
+		for start in 0...(lastRankStart - file.count) where reading[start].startsWord {
+			let end = start + file.count
+			let heardIForA = file.count == 1 && file[0].symbol == "EY" && reading[start].symbol == "AY"
+			guard heardIForA || distance(reading[start..<end], file) <= Self.destinationFileCost else { continue }
+			// A merged square can start the rank mid-word. Allow two intervening
+			// sounds for "eighty five", but require adjacency when "I" stands in for A.
+			let lastPossibleStart = min(end + (heardIForA ? 0 : 2), lastRankStart)
+			for rankStart in end...lastPossibleStart {
+				let longestRank = min(rank.count + 1, reading.count - rankStart)
+				for length in shortestRank...longestRank {
+					if distance(reading[rankStart..<(rankStart + length)], rank) <= Self.destinationRankCost {
+						return true
+					}
+				}
+			}
+		}
+		return false
 	}
 
 	func closestWord<Value>(to word: String, candidates: [Value], spellings: (Value) -> [String]) -> Value? {
@@ -191,16 +266,25 @@ struct SpokenMoveMatcher {
 	func scores(for text: String, candidates: [SpokenMoveCandidate]) -> [String: Double] {
 		let words = tokens(text)
 		guard !words.isEmpty, words.count <= 14 else { return [:] }
-		let heard = wordReadings(of: words).compactMap { reading -> (phones: [Phone], limit: Double)? in
-			guard let phones = phones(reading) else { return nil }
-			// An interior move connector also counts when dictation folded it into a number.
-			let hasConnector = reading.dropFirst().dropLast().contains(where: Self.moveConnectors.contains)
-			return (phones, hasConnector ? Self.maximumCostWithMoveConnector : Self.maximumCost)
-		}
+		let heard = readings(of: words)
 		guard !heard.isEmpty else { return [:] }
 		var phraseCosts = [String: Double]()
+		var destinationReadings = [String: [[Phone]]]()
 		var result = [String: Double]()
 		for move in candidates {
+			let square = move.destination
+			let eligible: [[Phone]]
+			if let cached = destinationReadings[square] {
+				eligible = cached
+			} else {
+				if let file = phones([String(square.prefix(1))]),
+				   let rank = readings(of: [String(square.suffix(1))]).first {
+					eligible = heard.filter { containsDestination(in: $0, file: file, rank: rank) }
+				} else {
+					eligible = []
+				}
+				destinationReadings[square] = eligible
+			}
 			for phrase in move.phrases(includeOrigin: words.contains("from"),
 									   includePromotion: words.contains { $0.hasPrefix("promot") }) {
 				let cost: Double
@@ -208,10 +292,13 @@ struct SpokenMoveMatcher {
 					cost = cached
 				} else {
 					guard let expected = readings(of: tokens(phrase)).first else { continue }
-					cost = heard.compactMap { reading -> Double? in
-						let limit = expected.count < 5 ? 0.12 : reading.limit
-						guard abs(reading.phones.count - expected.count) <= Int(2 * Double(expected.count) * limit) else { return nil }
-						let score = distance(reading.phones, expected)
+					// A castling phrase identifies the destination by side.
+					let isCastling = phrase == move.castlingPhrase
+					let limit = isCastling ? Self.destinationRankCost : Self.maximumCost
+					let candidates = isCastling ? heard : eligible
+					cost = candidates.compactMap { reading -> Double? in
+						guard abs(reading.count - expected.count) <= Int(2 * Double(expected.count) * limit) else { return nil }
+						let score = distance(reading, expected)
 						return score <= limit ? score : nil
 					}.min() ?? .infinity
 					phraseCosts[phrase] = cost

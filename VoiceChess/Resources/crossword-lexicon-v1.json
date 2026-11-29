@@ -1,0 +1,14 @@
+{
+  "version": "crossword-v1",
+  "wordnikRevision": "46e6215d0f90356afe9c8ba4be347e7e98cb425c",
+  "esdbRevision": "1e5b7d3a72f47a71da5d28686c1dd4b397178485",
+  "wordnikSourceSHA256": "bfd1b4eb4ade1ba81e84c7e24248b9a1aecec9d9baa427453b367a83e30e0451",
+  "outputSHA256": "c3158f0c79348d560ba8d362df9d7c39513f2d4d49e7ab77d914f68f83aff116",
+  "acceptedWords": 194152,
+  "familiarityCounts": [
+    78624,
+    40228,
+    75300
+  ],
+  "policy": "Wordnik lowercase ASCII words, lengths 2\u201315. ESDB 60/70 US and UK tiers affect AI preference only. Not an official Scrabble lexicon. No content-safety filtering is claimed."
+}
