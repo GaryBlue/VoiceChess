@@ -128,6 +128,7 @@ final class GameCoordinator: ObservableObject {
 	@Published private(set) var settingsPresented = false
 	@Published private(set) var offlineOnly: Bool
 	@Published private(set) var assistLevel: AssistSetting
+	@Published private(set) var theme: AppTheme
 	var effectiveAssistance: AssistanceLevel { assistLevel.resolved(for: selectedDifficulty) }
 
 	func setAssistLevel(_ level: AssistSetting) {
@@ -139,6 +140,14 @@ final class GameCoordinator: ObservableObject {
 		}
 		speakSettings(detail: level.explanation)
 	}
+
+	func setTheme(_ theme: AppTheme) {
+		stopForBackground()
+		settings.theme = theme
+		self.theme = theme
+		speakSettings(detail: theme.explanation)
+	}
+
 	private var stateBeforeSettings: GameState?
 
 	var canOpenSettings: Bool {
@@ -185,13 +194,14 @@ final class GameCoordinator: ObservableObject {
 	}
 
 	private func speakSettings(detail: String? = nil) {
-		let message = "Settings. Offline-only speech recognition is \(offlineOnly ? "on" : "off"). Assist level is \(assistLevel.title). Say assist auto, assist full, assist some, assist none, assist help, offline only on, offline only off, or back to game. \(detail ?? "")"
+		let message = "Settings. Offline-only speech recognition is \(offlineOnly ? "on" : "off"). Assist level is \(assistLevel.title). Theme is \(theme.title). Say assist auto, assist full, assist some, assist none, assist help, theme auto, theme light, theme dark, theme help, offline only on, offline only off, or back to game. \(detail ?? "")"
 		currentState = .speakingResponse(message)
 		synthesizer.speak(message)
 	}
 
 	private func isSettingsCommand(_ text: String) -> Bool {
-		["settings", "open settings", "show settings"].contains(normalizedCommand(text))
+		["settings", "open settings", "show settings", "theme", "appearance", "theme settings", "display settings"]
+			.contains(normalizedCommand(text))
 	}
 
 	private func handleSettingsCommand(_ text: String) {
@@ -199,6 +209,11 @@ final class GameCoordinator: ObservableObject {
 		if let level = AssistSetting.allCases.first(where: {
 			["assist \($0.rawValue)", "assist level \($0.rawValue)", "assistance \($0.rawValue)", $0.rawValue].contains(phrase)
 		}) { setAssistLevel(level); return }
+		if VoiceCommandClassifier.isThemeHelpCommand(text) {
+			speakSettings(detail: AppTheme.allCases.map { "\($0.title). \($0.explanation)" }.joined(separator: " "))
+			return
+		}
+		if let theme = VoiceCommandClassifier.theme(text) { setTheme(theme); return }
 		if ["assist help", "assistance help", "help"].contains(phrase) {
 			speakSettings(detail: AssistSetting.allCases.map { "\($0.title). \($0.explanation)" }.joined(separator: " "))
 			return
@@ -354,6 +369,7 @@ final class GameCoordinator: ObservableObject {
 		self.completedPuzzleIDs = sessionStore.completedPuzzleIDs
 		self.offlineOnly = settings.offlineOnly
 		self.assistLevel = settings.assistLevel
+		self.theme = settings.theme
 		self.synthesizer.onSpeechFinished = { [weak self] in
 			self?.handleSpeechFinished()
 		}
@@ -1069,6 +1085,11 @@ final class GameCoordinator: ObservableObject {
 		speechManager.stopListening()
 		if stoppedActiveRecording { synthesizer.playEarcon(.speechCaptured) }
 		if settingsPresented { handleSettingsCommand(rawText); return }
+		if VoiceCommandClassifier.isThemeHelpCommand(rawText) {
+			speakSettings(detail: AppTheme.allCases.map { "\($0.title). \($0.explanation)" }.joined(separator: " "))
+			return
+		}
+		if let theme = VoiceCommandClassifier.theme(rawText) { setTheme(theme); return }
 		if isSettingsCommand(rawText) { openSettings(); return }
 		if let confirmation = pendingSessionConfirmation {
 			handleSessionConfirmation(confirmation, reply: rawText)

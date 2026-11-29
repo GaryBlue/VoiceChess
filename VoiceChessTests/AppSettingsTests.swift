@@ -27,6 +27,14 @@ final class AppSettingsTests: XCTestCase {
 		defaults.set("invalid", forKey: "settings.assistLevel")
 		check(settings.assistLevel == .auto)
 
+		check(settings.theme == .auto)
+		for theme in AppTheme.allCases {
+			settings.theme = theme
+			check(AppSettings(defaults: UserDefaults(suiteName: suite)!).theme == theme)
+		}
+		defaults.set("invalid", forKey: "settings.theme")
+		check(settings.theme == .auto)
+
 		for offline in [true, false] {
 			for supported in [true, false] {
 				check(AppSettings.allowsLegacyRecognition(offlineOnly: offline, supportsOnDevice: supported)
@@ -36,6 +44,6 @@ final class AppSettingsTests: XCTestCase {
 			SpeechRecognizerManager.configure(request, contextualStrings: [], offlineOnly: offline)
 			check(request.requiresOnDeviceRecognition == offline)
 		}
-		print("Passed offline default, preference persistence, fallback eligibility, and request policy checks.")
+		print("Passed offline default, assist/theme persistence, fallback eligibility, and request policy checks.")
 	}
 }

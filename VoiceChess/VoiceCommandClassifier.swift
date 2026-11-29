@@ -62,6 +62,26 @@ nonisolated enum VoiceCommandClassifier {
 			.contains(normalizedCommand(text))
 	}
 
+	static func theme(_ text: String) -> AppTheme? {
+		let phrase = normalizedCommand(text)
+		for theme in AppTheme.allCases {
+			let forms = [
+				theme.rawValue,
+				"theme \(theme.rawValue)",
+				"\(theme.rawValue) theme",
+				"appearance \(theme.rawValue)",
+				"\(theme.rawValue) appearance"
+			]
+			if forms.contains(phrase) { return theme }
+		}
+		return nil
+	}
+
+	static func isThemeHelpCommand(_ text: String) -> Bool {
+		["theme help", "appearance help", "themes help", "theme options", "appearance options"]
+			.contains(normalizedCommand(text))
+	}
+
 	static func isOverlongUtterance(_ text: String, isCrossword: Bool) -> Bool {
 		let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
 		let wordCount = trimmed.components(separatedBy: .whitespacesAndNewlines)

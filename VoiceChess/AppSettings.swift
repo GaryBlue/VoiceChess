@@ -20,7 +20,10 @@ final class AppSettings {
 	private let defaults: UserDefaults
 	init(defaults: UserDefaults = .standard) {
 		self.defaults = defaults
-		defaults.register(defaults: ["settings.offlineOnly": true])
+		defaults.register(defaults: [
+			"settings.offlineOnly": true,
+			"settings.theme": AppTheme.auto.rawValue
+		])
 	}
 
 	var offlineOnly: Bool {
@@ -31,6 +34,11 @@ final class AppSettings {
 	var assistLevel: AssistSetting {
 		get { defaults.string(forKey: "settings.assistLevel").flatMap(AssistSetting.init(rawValue:)) ?? .auto }
 		set { defaults.set(newValue.rawValue, forKey: "settings.assistLevel") }
+	}
+
+	var theme: AppTheme {
+		get { defaults.string(forKey: "settings.theme").flatMap(AppTheme.init(rawValue:)) ?? .auto }
+		set { defaults.set(newValue.rawValue, forKey: "settings.theme") }
 	}
 
 	static func allowsLegacyRecognition(offlineOnly: Bool, supportsOnDevice: Bool) -> Bool {

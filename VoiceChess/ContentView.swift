@@ -74,6 +74,7 @@ struct ContentView: View {
 				break
 			}
 		}
+		.preferredColorScheme(coordinator.theme.preferredColorScheme)
 	}
 
 	private var sessionCard: some View {
@@ -283,8 +284,21 @@ struct ContentView: View {
 						.font(.caption)
 						.foregroundStyle(.secondary)
 				}
+				Section("Appearance") {
+					Picker("Theme", selection: Binding(
+						get: { coordinator.theme },
+						set: { coordinator.setTheme($0) }
+					)) {
+						ForEach(AppTheme.allCases) { theme in
+							Text(theme.title).tag(theme)
+						}
+					}
+					Text(coordinator.theme.explanation)
+						.font(.caption)
+						.foregroundStyle(.secondary)
+				}
 				Section("Voice controls") {
-					Text("Say ‘assist auto’, ‘assist full’, ‘assist some’, ‘assist none’, or ‘assist help’. You can also say ‘offline only on/off’ or ‘back to game’.")
+					Text("Say ‘assist auto/full/some/none’, ‘theme auto/light/dark’, ‘theme help’, or ‘offline only on/off’. Say ‘back to game’ to return.")
 					Button("Back to game") { coordinator.closeSettings() }
 				}
 			}

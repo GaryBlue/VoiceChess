@@ -5,6 +5,7 @@ import Foundation
 final class FakeSettings: AppSettingsProviding {
 	var offlineOnly = false
 	var assistLevel: AssistSetting = .auto
+	var theme: AppTheme = .auto
 }
 
 @MainActor

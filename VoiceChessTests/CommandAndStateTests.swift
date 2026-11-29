@@ -15,6 +15,14 @@ final class CommandAndStateTests: XCTestCase {
 		check(!VoiceCommandClassifier.isUndoCommand("show me the moves"))
 	}
 
+	func testThemeCommands() {
+		check(VoiceCommandClassifier.theme("theme dark") == .dark)
+		check(VoiceCommandClassifier.theme("light theme") == .light)
+		check(VoiceCommandClassifier.theme("appearance auto") == .auto)
+		check(VoiceCommandClassifier.isThemeHelpCommand("theme help"))
+		check(VoiceCommandClassifier.theme("theme help") == nil)
+	}
+
 	func testHesitationMarkerAndLengthLimits() {
 		check(VoiceCommandClassifier.withoutHesitationMarker("#hm pawn to E4") == "pawn to E4")
 		check(!VoiceCommandClassifier.isOverlongUtterance("pawn to E four", isCrossword: false))

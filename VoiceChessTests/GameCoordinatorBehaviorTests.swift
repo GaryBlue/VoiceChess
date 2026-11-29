@@ -32,6 +32,16 @@ final class GameCoordinatorBehaviorTests: XCTestCase {
 		check(audio.spoken.last?.contains("Assist level is None") == true)
 	}
 
+	func testThemeChangesArePersistedAndAnnounced() {
+		let (coordinator, _, audio, _, settings) = makeCoordinator()
+
+		coordinator.setTheme(.dark)
+
+		check(settings.theme == .dark)
+		check(coordinator.theme == .dark)
+		check(audio.spoken.last?.localizedCaseInsensitiveContains("theme is dark") == true)
+	}
+
 	func testStopForBackgroundStopsServicesAndResetsListeningState() {
 		let (coordinator, speech, audio, _, _) = makeCoordinator()
 		coordinator.currentState = .listening
