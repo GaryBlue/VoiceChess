@@ -292,7 +292,7 @@ final class ChessEngineManager {
 		var square: Square { victim.square }
 
 		var announcement: String {
-			let warning = "Your \(victim.kind) on \(square.notation.uppercased()) is in danger. My \(attacker.kind) on \(attacker.square.notation.uppercased()) can take it."
+			let warning = "Your \(victim.kind) on \(ChessSpeechFormatting.square(square.notation)) is in danger. My \(attacker.kind) on \(ChessSpeechFormatting.square(attacker.square.notation)) can take it."
 			if canRecapture {
 				return "\(warning) You can take it back, but you would lose your \(victim.kind) for my \(attacker.kind)."
 			}
@@ -414,13 +414,13 @@ final class ChessEngineManager {
 			let destination = Square(destinationText)
 			if source.notation == sourceText, destination.notation == destinationText {
 				guard let piece = board.position.piece(at: source) else {
-					return "There's no piece on \(sourceText.uppercased())."
+					return "There's no piece on \(ChessSpeechFormatting.square(sourceText))."
 				}
 				guard piece.color == board.position.sideToMove else {
-					return "It's \(board.position.sideToMove)'s turn, but the piece on \(sourceText.uppercased()) is \(piece.color)."
+					return "It's \(board.position.sideToMove)'s turn, but the piece on \(ChessSpeechFormatting.square(sourceText)) is \(piece.color)."
 				}
 				if let target = board.position.piece(at: destination), target.color == piece.color {
-					return "\(destinationText.uppercased()) is occupied by your own piece."
+					return "\(ChessSpeechFormatting.square(destinationText)) is occupied by your own piece."
 				}
 				if pseudoLegalMove(from: source, to: destination, isCapture: nil),
 				   let violation = kingSafetyViolation(from: source, to: destination) {
@@ -431,7 +431,7 @@ final class ChessEngineManager {
 						violation: violation
 					)
 				}
-				return "Your \(piece.kind) on \(sourceText.uppercased()) can't legally move to \(destinationText.uppercased())."
+				return "Your \(piece.kind) on \(ChessSpeechFormatting.square(sourceText)) can't legally move to \(ChessSpeechFormatting.square(destinationText))."
 			}
 		}
 
@@ -492,21 +492,21 @@ final class ChessEngineManager {
 		}
 
 		if candidates.count > 1 {
-			return "More than one \(pieceKind) can move to \(destinationText.uppercased()). Say its starting square."
+			return "More than one \(pieceKind) can move to \(ChessSpeechFormatting.square(destinationText)). Say its starting square."
 		}
 		guard candidates.isEmpty else { return nil }
 		if isCapture, pieceKind == .pawn {
-			return "No pawn can legally capture on \(destinationText.uppercased())."
+			return "No pawn can legally capture on \(ChessSpeechFormatting.square(destinationText))."
 		}
 		if pieceKind == .pawn, !isCapture,
 		   let target = board.position.piece(at: destination) {
 			let owner = target.color == board.position.sideToMove ? "your own piece" : "an opponent's piece"
-			return "\(destinationText.uppercased()) is occupied by \(owner), so a pawn can't move there."
+			return "\(ChessSpeechFormatting.square(destinationText)) is occupied by \(owner), so a pawn can't move there."
 		}
 		if !disambiguation.isEmpty {
-			return "No \(pieceKind) from \(disambiguation) can legally move to \(destinationText.uppercased())."
+			return "No \(pieceKind) from \(disambiguation) can legally move to \(ChessSpeechFormatting.square(destinationText))."
 		}
-		return "No \(pieceKind) can legally move to \(destinationText.uppercased())."
+		return "No \(pieceKind) can legally move to \(ChessSpeechFormatting.square(destinationText))."
 	}
 
 	private func illegalCastlingExplanation(_ castling: Castling) -> String? {
@@ -544,12 +544,12 @@ final class ChessEngineManager {
 			Square("\(Square.File($0).rawValue)\(rank)")
 		}
 		if let blocked = path.first(where: { board.position.piece(at: $0) != nil }) {
-			return "The square \(blocked.notation.uppercased()) between your king and rook is occupied."
+			return "The square \(ChessSpeechFormatting.square(blocked.notation)) between your king and rook is occupied."
 		}
 		if !legalKingMoves.contains(castling.rookEnd) {
-			return "Your king would pass through check on \(castling.rookEnd.notation.uppercased()), so you can't castle \(side)."
+			return "Your king would pass through check on \(ChessSpeechFormatting.square(castling.rookEnd.notation)), so you can't castle \(side)."
 		}
-		return "Your king would land in check on \(castling.kingEnd.notation.uppercased()), so you can't castle \(side)."
+		return "Your king would land in check on \(ChessSpeechFormatting.square(castling.kingEnd.notation)), so you can't castle \(side)."
 	}
 
 	private func pseudoLegalMove(from start: Square, to end: Square, isCapture expectedCapture: Bool?) -> Bool {
@@ -678,12 +678,12 @@ final class ChessEngineManager {
 		violation: KingSafetyViolation
 	) -> String {
 		let attacker = violation.attacker.map {
-			"my \($0.kind) on \($0.square.notation.uppercased())"
+			"my \($0.kind) on \(ChessSpeechFormatting.square($0.square.notation))"
 		} ?? "an attack"
 		if violation.kingWasAlreadyInCheck {
-			return "Your king is already in check from \(attacker). Moving your \(piece.kind) from \(from.notation.uppercased()) to \(to.notation.uppercased()) wouldn't get it out of check."
+			return "Your king is already in check from \(attacker). Moving your \(piece.kind) from \(ChessSpeechFormatting.square(from.notation)) to \(ChessSpeechFormatting.square(to.notation)) wouldn't get it out of check."
 		}
-		return "Moving your \(piece.kind) from \(from.notation.uppercased()) to \(to.notation.uppercased()) would expose your king to \(attacker)."
+		return "Moving your \(piece.kind) from \(ChessSpeechFormatting.square(from.notation)) to \(ChessSpeechFormatting.square(to.notation)) would expose your king to \(attacker)."
 	}
 	
 	/// Applies a Stockfish UCI move (for example, `e7e8q`) to the shared board.
@@ -902,13 +902,13 @@ final class ChessEngineManager {
 			let originCharacters = Array(disambiguation.lowercased())
 			guard "abcdefgh".contains(originCharacters[0]),
 				  "12345678".contains(originCharacters[1]) else { return nil }
-			originPhrase = "from \(disambiguation.uppercased())"
+			originPhrase = "from \(ChessSpeechFormatting.square(disambiguation))"
 		default:
 			return nil
 		}
 
 		let action = isCapture ? "takes" : "to"
-		return "\(pieceName) \(originPhrase) \(action) \(destination.uppercased())\(suffix)"
+		return "\(pieceName) \(originPhrase) \(action) \(ChessSpeechFormatting.square(destination))\(suffix)"
 	}
 
 	private func spokenSuffix(for san: String) -> String {

@@ -144,7 +144,7 @@ enum Earcon {
 				VoiceBoardLog.audio.error("Unable to activate speech playback: \(error.localizedDescription, privacy: .public)")
 			}
 			guard generation == speechGeneration else { return }
-			let utterance = AVSpeechUtterance(string: uppercasedChessSquares(in: text))
+			let utterance = AVSpeechUtterance(string: Self.spokenChessSquares(in: text))
 			let language = Locale.current.identifier.replacing("_", with: "-")
 			utterance.voice = await Self.preferredVoice(for: language)
 			guard !Task.isCancelled else { return }
@@ -263,7 +263,7 @@ enum Earcon {
 		return player
 	}
 
-	private func uppercasedChessSquares(in text: String) -> String {
+	static func spokenChessSquares(in text: String) -> String {
 		guard let regex = try? NSRegularExpression(
 			pattern: "(?<![A-Za-z0-9])[a-h][1-8](?![A-Za-z0-9])",
 			options: [.caseInsensitive]
@@ -272,7 +272,7 @@ enum Earcon {
 		var result = text
 		for match in regex.matches(in: text, range: fullRange).reversed() {
 			guard let range = Range(match.range, in: result) else { continue }
-			result.replaceSubrange(range, with: result[range].uppercased())
+			result.replaceSubrange(range, with: ChessSpeechFormatting.square(String(result[range])))
 		}
 		return result
 	}

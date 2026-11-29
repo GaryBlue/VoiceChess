@@ -1463,7 +1463,9 @@ final class GameCoordinator: ObservableObject {
 	}
 
 	private func rejectSpokenMove(_ san: String, rawText: String) {
-		let interpreted = san.hasPrefix("x") ? "a pawn capture on \(san.dropFirst())" : engine.spokenRepresentation(for: san)
+		let interpreted = san.hasPrefix("x")
+			? "a pawn capture on \(ChessSpeechFormatting.square(String(san.dropFirst())))"
+			: engine.spokenRepresentation(for: san)
 		let message = engine.illegalMoveExplanation(for: san).map { "I heard \(rawText). \($0) Try again." }
 			?? "I heard \(rawText) as \(interpreted), but that move isn't legal here. Try again."
 		currentState = .moveRejected(reason: message)
@@ -1737,9 +1739,8 @@ final class GameCoordinator: ObservableObject {
 		let leadIn = squares.count == 1 ? "The \(name) is on" : "The \(name)s are on"
 		let locations = squares.map { $0.notation.uppercased() }
 			.formatted(.list(type: .and).locale(Locale.current))
-		let spokenLocations = squares.map { square in
-			"\(square.file.rawValue.uppercased()) \(square.rank.value)"
-		}.joined(separator: ", ")
+		let spokenLocations = squares.map { ChessSpeechFormatting.square($0.notation) }
+			.joined(separator: ", ")
 		announce("\(leadIn) \(locations).", readout: "\(leadIn) \(spokenLocations).")
 	}
 
