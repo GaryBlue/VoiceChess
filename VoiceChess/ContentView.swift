@@ -9,65 +9,51 @@ struct ContentView: View {
 		return false
 	}
 
-	var body: some View {
-		VStack(spacing: 20) {
-			Button("Settings", systemImage: "gearshape") { coordinator.openSettings() }
-				.disabled(!coordinator.canOpenSettings)
-				.frame(maxWidth: .infinity, alignment: .trailing)
-			Text(coordinator.voiceGame?.choice.rawValue ?? "Voice Chess")
-				.font(.largeTitle)
-				.bold()
-			if let game = coordinator.voiceGame {
-				Text(game.display)
-					.font(.headline.monospaced())
-					.multilineTextAlignment(.center)
+	private var settingsBinding: Binding<Bool> {
+		Binding(
+			get: { coordinator.settingsPresented },
+			set: { presented in
+				if !presented { coordinator.closeSettings() }
 			}
-			StatusCard(state: coordinator.currentState, setupPrompt: coordinator.gameStarted ? nil : coordinator.setupMessage)
-			microphoneMeter
-			transcriptDisplay
-			if coordinator.gameStarted {
-				commandsDisplay
-				movesList
+		)
+	}
+
+	var body: some View {
+		NavigationStack {
+			ScrollView {
+				VStack(spacing: 18) {
+					StatusCard(
+						state: coordinator.currentState,
+						setupPrompt: coordinator.gameStarted ? nil : coordinator.setupMessage
+					)
+					sessionCard
+					microphoneCard
+					transcriptCard
+					if coordinator.gameStarted {
+						historyCard
+					}
+					commandsCard
+				}
+				.padding(20)
+				.frame(maxWidth: 880)
+				.frame(maxWidth: .infinity, alignment: .top)
+			}
+			.background(VoiceBackground())
+			.navigationTitle(coordinator.voiceGame?.choice.rawValue ?? "Voice Chess")
+			.toolbar {
+				ToolbarItem(placement: .primaryAction) {
+					Button {
+						coordinator.openSettings()
+					} label: {
+						Label("Settings", systemImage: "gearshape")
+					}
+					.disabled(!coordinator.canOpenSettings)
+					.help("Open settings")
+				}
 			}
 		}
-		.padding()
-		.sheet(isPresented: Binding(get: { coordinator.settingsPresented }, set: {
-			if !$0 { coordinator.closeSettings() }
-		})) {
-			NavigationStack {
-				Form {
-					Section {
-						Toggle("Offline-only speech recognition", isOn: Binding(
-							get: { coordinator.offlineOnly }, set: { coordinator.setOfflineOnly($0) }))
-					} footer: {
-						Text("When on, your voice stays on this device. Language models may need an initial download. If offline recognition is unavailable, the app will tell you instead of sending audio online. When off, fallback recognition may send audio to Apple.")
-					}
-					Section("Chess assist level") {
-						Picker("Assist level", selection: Binding(get: { coordinator.assistLevel }, set: { coordinator.setAssistLevel($0) })) {
-							ForEach(AssistSetting.allCases) { level in Text(level.title).tag(level) }
-						}
-						ForEach(AssistSetting.allCases) { level in
-							VStack(alignment: .leading, spacing: 4) {
-								Text(level.title).font(.headline)
-								Text(level.explanation).font(.subheadline).foregroundStyle(.secondary)
-							}
-						}
-						Text("Full and Some give at most one new danger warning per turn. A continuing threat is not repeated. This setting applies to chess and does not change the opponent's strength.")
-							.font(.footnote).foregroundStyle(.secondary)
-					}
-					Section("Voice controls") {
-						Text("Say ‘assist auto’, ‘assist full’, ‘assist some’, ‘assist none’, or ‘assist help’. You can also say ‘offline only on/off’ or ‘back to game’.")
-						StatusCard(state: coordinator.currentState, setupPrompt: nil)
-						transcriptDisplay
-					}
-				}
-				.navigationTitle("Settings")
-				.toolbar {
-					ToolbarItem(placement: .confirmationAction) {
-						Button("Done") { coordinator.closeSettings() }
-					}
-				}
-			}
+		.sheet(isPresented: settingsBinding) {
+			settingsView
 		}
 		.task {
 			coordinator.beginVoiceSetup()
@@ -84,94 +70,265 @@ struct ContentView: View {
 		}
 	}
 
-	private var commandsDisplay: some View {
-		let txt = if let game = coordinator.voiceGame {
-			game.instructions + "\nSay help, repeat, restart, or settings."
-		} else {
-			"Speak a move\nWhen promoting add 'promote to' followed by\n   queen, rook, bishop or knight (queen is default)\n" +
-			"Commands:\n" +
-			" • help - announce command help\n" +
-			" • settings - change speech recognition and chess assistance\n" +
-			" • hint - get a move suggestion\n" +
-			" • repeat - hear the current hint or last move again\n" +
-			" • undo - undo the last pair of moves\n" +
-			" • call out the board, tell me rank four, or show me the moves\n" +
-			" • call out the last three moves\n" +
-			" • tell me where the black bishops are - locate pieces by colour and type\n" +
-			" • revert to move N - ask before discarding moves after N\n" +
-			" • restart - choose play again, new game type, or back to game\n"
+	private var sessionCard: some View {
+		HStack(spacing: 14) {
+			Image(systemName: "gamecontroller.fill")
+				.font(.title3)
+				.foregroundStyle(Color.accentColor)
+			VStack(alignment: .leading, spacing: 2) {
+				Text(sessionTitle)
+					.font(.headline)
+				Text(sessionDetail)
+					.font(.subheadline)
+					.foregroundStyle(.secondary)
+			}
+			Spacer(minLength: 0)
 		}
-		return Text(txt).font(.caption2).multilineTextAlignment(.leading).foregroundStyle(.secondary)
+		.padding(16)
+		.frame(maxWidth: .infinity, alignment: .leading)
+		.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+		.accessibilityElement(children: .combine)
 	}
 
-	private var movesList: some View {
-		VStack(alignment: .leading, spacing: 2) {
-			Text(coordinator.voiceGame?.choice == .hangman ? "Guesses" : "Moves")
-				.font(.caption)
+	private var sessionTitle: String {
+		coordinator.voiceGame?.choice.rawValue ?? "Voice Chess"
+	}
+
+	private var sessionDetail: String {
+		if let game = coordinator.voiceGame {
+			return game.display
+		}
+		return "Level \(coordinator.selectedDifficulty.rawValue) · Assist \(coordinator.assistLevel.title)"
+	}
+
+	private var microphoneCard: some View {
+		VStack(alignment: .leading, spacing: 10) {
+			HStack(spacing: 8) {
+				Circle()
+					.fill(isListening ? Color.green : Color.secondary.opacity(0.5))
+					.frame(width: 8, height: 8)
+				Text(isListening ? "Microphone live" : "Microphone idle")
+					.font(.subheadline.weight(.medium))
+				Spacer(minLength: 0)
+				Text(coordinator.microphoneName)
+					.font(.caption)
+					.foregroundStyle(.secondary)
+					.lineLimit(1)
+			}
+			ProgressView(value: isListening ? coordinator.inputLevel : 0)
+				.progressViewStyle(MicrophoneLevelStyle())
+				.accessibilityHidden(true)
+			if let backend = coordinator.recognitionBackendName {
+				Text(backend)
+					.font(.caption2)
+					.foregroundStyle(.secondary)
+			}
+		}
+		.padding(16)
+		.frame(maxWidth: .infinity, alignment: .leading)
+		.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+		.opacity(isListening ? 1 : 0.75)
+		.accessibilityElement(children: .ignore)
+		.accessibilityLabel([
+			"Microphone input",
+			isListening ? "live" : "idle",
+			coordinator.microphoneName,
+			coordinator.recognitionBackendName
+		].compactMap { $0 }.joined(separator: ", "))
+	}
+
+	private var transcriptCard: some View {
+		VStack(alignment: .leading, spacing: 8) {
+			Label("Heard", systemImage: "text.quote")
+				.font(.caption.weight(.semibold))
 				.foregroundStyle(.secondary)
-			ScrollView {
-				VStack(alignment: .leading, spacing: 0) {
-					if coordinator.moveHistory.isEmpty {
-						Text(coordinator.voiceGame?.choice == .hangman ? "No guesses yet" : "No moves yet")
-							.foregroundStyle(.secondary)
-					} else {
-						ForEach(Array(coordinator.moveHistory.enumerated()), id: \.offset) { _, entry in
-							Text(entry)
-								.font(.caption)
-								.frame(maxWidth: .infinity, alignment: .leading)
+			Text(coordinator.transcript.isEmpty ? "Nothing yet — speak naturally." : coordinator.transcript)
+				.font(.body)
+				.foregroundStyle(coordinator.transcript.isEmpty ? Color.secondary : Color.primary)
+				.fixedSize(horizontal: false, vertical: true)
+				.frame(maxWidth: .infinity, alignment: .leading)
+		}
+		.padding(16)
+		.frame(maxWidth: .infinity, alignment: .leading)
+		.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+		.accessibilityElement(children: .combine)
+		.accessibilityLabel(coordinator.transcript.isEmpty ? "Nothing heard yet" : "Heard \(coordinator.transcript)")
+	}
+
+	private var historyCard: some View {
+		VStack(alignment: .leading, spacing: 12) {
+			HStack {
+				Label(historyTitle, systemImage: "list.bullet")
+					.font(.headline)
+				Spacer(minLength: 0)
+				Text("\(coordinator.moveHistory.count) total")
+					.font(.caption)
+					.foregroundStyle(.secondary)
+			}
+			if recentHistory.isEmpty {
+				Text(historyEmptyText)
+					.font(.subheadline)
+					.foregroundStyle(.secondary)
+			} else {
+				VStack(alignment: .leading, spacing: 8) {
+					ForEach(recentHistory) { entry in
+						HStack(alignment: .firstTextBaseline, spacing: 8) {
+							Text("\(entry.number).")
+								.font(.caption.monospacedDigit())
+								.foregroundStyle(Color.secondary.opacity(0.7))
+							Text(entry.text)
+								.font(.subheadline)
+								.fixedSize(horizontal: false, vertical: true)
 						}
+						.frame(maxWidth: .infinity, alignment: .leading)
 					}
 				}
 			}
+			Text("Say “show me the moves” to hear the full history.")
+				.font(.caption2)
+				.foregroundStyle(.secondary)
 		}
-		.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-		.opacity(coordinator.moveHistory.isEmpty ? 0.35 : 1)
+		.padding(18)
+		.frame(maxWidth: .infinity, alignment: .leading)
+		.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
 	}
 
-	private var microphoneMeter: some View {
-		ProgressView(value: isListening ? coordinator.inputLevel : 0) {
-			VStack(spacing: 2) {
-				Text(coordinator.microphoneName)
-				if let recognizer = coordinator.recognitionBackendName {
-					Text(recognizer)
+	private var historyTitle: String {
+		coordinator.voiceGame?.choice == .hangman ? "Guesses" : "Move history"
+	}
+
+	private var historyEmptyText: String {
+		coordinator.voiceGame?.choice == .hangman ? "No guesses yet." : "No moves yet."
+	}
+
+	private var recentHistory: [HistoryEntry] {
+		let entries = Array(coordinator.moveHistory.enumerated())
+		guard !entries.isEmpty else { return [] }
+		let first = max(0, entries.count - 6)
+		return entries[first...].map { entry in
+			HistoryEntry(number: entry.offset + 1, text: entry.element)
+		}
+	}
+
+	private var commandsCard: some View {
+		VStack(alignment: .leading, spacing: 10) {
+			DisclosureGroup {
+				Text(commandReference)
+					.font(.footnote)
+					.foregroundStyle(.secondary)
+					.fixedSize(horizontal: false, vertical: true)
+					.frame(maxWidth: .infinity, alignment: .leading)
+			} label: {
+				VStack(alignment: .leading, spacing: 2) {
+					Label("Voice commands", systemImage: "questionmark.circle")
+						.font(.headline)
+					Text("Say “help” to hear the full list.")
 						.font(.caption)
 						.foregroundStyle(.secondary)
 				}
 			}
 		}
-		.progressViewStyle(CenteredMicrophoneProgressStyle())
-		.accessibilityLabel(["Microphone input level", coordinator.microphoneName, coordinator.recognitionBackendName]
-			.compactMap { $0 }.joined(separator: ", "))
-		.opacity(isListening ? 1 : 0.35)
-		.frame(minHeight: 24)
+		.padding(18)
+		.frame(maxWidth: .infinity, alignment: .leading)
+		.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
 	}
 
-	private var transcriptDisplay: some View {
-		Text(coordinator.transcript.isEmpty ? "Heard: —" : "Heard: \(coordinator.transcript)")
-			.multilineTextAlignment(.center)
-			.foregroundStyle(coordinator.transcript.isEmpty ? .secondary : .primary)
-			.opacity(coordinator.transcript.isEmpty ? 0.45 : 1)
-			.frame(maxWidth: .infinity, minHeight: 36)
+	private var commandReference: String {
+		if let game = coordinator.voiceGame {
+			return game.instructions + "\n\nUniversal commands: help, repeat, restart, settings."
+		}
+		return "Say a move such as “pawn to E four”. For promotion, say “promote to queen” (queen is the default).\n\n" +
+			"Commands: help, hint, repeat, undo, settings, restart.\n" +
+			"Readouts: call out the board, tell me rank four, show me the moves, call out the last three moves, find pieces by colour and type.\n" +
+			"History edits: revert to move N."
+	}
+
+	private var settingsView: some View {
+		NavigationStack {
+			Form {
+				Section {
+					Toggle("Offline-only speech recognition", isOn: Binding(
+						get: { coordinator.offlineOnly },
+						set: { coordinator.setOfflineOnly($0) }
+					))
+				} footer: {
+					Text("When on, your voice stays on this device. Language models may need an initial download. If offline recognition is unavailable, the app will tell you instead of sending audio online. When off, fallback recognition may send audio to Apple.")
+				}
+				Section("Chess assist level") {
+					Picker("Assist level", selection: Binding(
+						get: { coordinator.assistLevel },
+						set: { coordinator.setAssistLevel($0) }
+					)) {
+						ForEach(AssistSetting.allCases) { level in
+							Text(level.title).tag(level)
+						}
+					}
+					ForEach(AssistSetting.allCases) { level in
+						VStack(alignment: .leading, spacing: 4) {
+							Text(level.title)
+								.font(.headline)
+							Text(level.explanation)
+								.font(.footnote)
+								.foregroundStyle(.secondary)
+						}
+					}
+					Text("Full and Some give at most one new danger warning per turn. This setting applies to chess and does not change the opponent's strength.")
+						.font(.caption)
+						.foregroundStyle(.secondary)
+				}
+				Section("Voice controls") {
+					Text("Say ‘assist auto’, ‘assist full’, ‘assist some’, ‘assist none’, or ‘assist help’. You can also say ‘offline only on/off’ or ‘back to game’.")
+					Button("Back to game") { coordinator.closeSettings() }
+				}
+			}
+			.navigationTitle("Settings")
+			.toolbar {
+				ToolbarItem(placement: .confirmationAction) {
+					Button("Done") { coordinator.closeSettings() }
+				}
+			}
+		}
+	}
+
+	private struct HistoryEntry: Identifiable {
+		let number: Int
+		let text: String
+		var id: Int { number }
 	}
 }
 
-private struct CenteredMicrophoneProgressStyle: ProgressViewStyle {
-	func makeBody(configuration: Configuration) -> some View {
-		VStack(spacing: 6) {
-			configuration.label
-				.font(.subheadline)
-				.multilineTextAlignment(.center)
-				.frame(maxWidth: .infinity)
-			GeometryReader { geometry in
-				ZStack {
-					Capsule().fill(.quaternary)
-					Capsule()
-						.fill(.tint)
-						.frame(width: geometry.size.width * (configuration.fractionCompleted ?? 0))
-				}
-			}
-			.frame(height: 4)
+private struct VoiceBackground: View {
+	var body: some View {
+		ZStack {
+			LinearGradient(
+				colors: [Color.accentColor.opacity(0.14), Color.clear],
+				startPoint: .topLeading,
+				endPoint: .bottomTrailing
+			)
+			RadialGradient(
+				colors: [Color.accentColor.opacity(0.08), Color.clear],
+				center: .bottomTrailing,
+				startRadius: 0,
+				endRadius: 600
+			)
 		}
+		.ignoresSafeArea()
+	}
+}
+
+private struct MicrophoneLevelStyle: ProgressViewStyle {
+	func makeBody(configuration: Configuration) -> some View {
+		GeometryReader { geometry in
+			let fraction = CGFloat(configuration.fractionCompleted ?? 0)
+			ZStack(alignment: .leading) {
+				Capsule()
+					.fill(Color.secondary.opacity(0.18))
+				Capsule()
+					.fill(Color.accentColor)
+					.frame(width: geometry.size.width * fraction)
+			}
+		}
+		.frame(height: 6)
 	}
 }
 
@@ -179,54 +336,43 @@ struct StatusCard: View {
 	let state: GameState
 	let setupPrompt: String?
 
-	var body: some View {
-		VStack(spacing: 8) {
-			if let setupPrompt, !setupPrompt.isEmpty {
-				Text(setupPrompt)
-					.font(.headline)
-					.fixedSize(horizontal: false, vertical: true)
-			}
-			status
-				.lineLimit(3)
-		}
-		.multilineTextAlignment(.center)
-		.frame(maxWidth: .infinity)
-		.frame(height: setupPrompt == nil ? 72 : nil)
+	private var presentation: VoiceStatusPresentation.Content {
+		VoiceStatusPresentation.content(for: state, setupPrompt: setupPrompt)
 	}
 
-	@ViewBuilder
-	private var status: some View {
-		Group {
-			switch state {
-			case .waitingForPlayer where setupPrompt != nil:
-				EmptyView()
-			case .waitingForPlayer:
-				Text("Your turn. Speak a move or say a command.")
-			case .recoveringAudio:
-				Text("Resetting microphone…")
-			case .requestingPermission:
-				Text("Checking microphone and speech access…")
-			case .listening:
-				Text("Listening…")
-					.foregroundColor(.red)
-			case .finishingRecognition:
-				Text("Finishing transcription…")
-			case .processingPlayerMove(let move):
-				Text("Parsed: \(move)")
-			case .thinking:
-				Text("Thinking…")
-					.foregroundColor(.orange)
-			case .moveRejected(let reason):
-				Text(reason)
-					.foregroundColor(.red)
-			case .speakingResponse(let text) where text == setupPrompt:
-				EmptyView()
-			case .speakingResponse(let text):
-				Text(text)
-					.foregroundColor(.blue)
-			case .gameOver(let result):
-				Text("Game Over: \(result)")
+	var body: some View {
+		VStack(spacing: 14) {
+			ZStack {
+				Circle()
+					.fill(presentation.tone.color.opacity(0.12))
+				Circle()
+					.stroke(presentation.tone.color.opacity(0.35), lineWidth: 1.5)
+				Image(systemName: presentation.symbol)
+					.font(.system(size: 30, weight: .semibold))
+					.foregroundStyle(presentation.tone.color)
 			}
+			.frame(width: 72, height: 72)
+			.accessibilityHidden(true)
+
+			VStack(spacing: 6) {
+				Text(presentation.title)
+					.font(.title2.weight(.semibold))
+				Text(presentation.detail)
+					.font(.body)
+					.foregroundStyle(.secondary)
+					.fixedSize(horizontal: false, vertical: true)
+			}
+			.multilineTextAlignment(.center)
 		}
+		.padding(24)
+		.frame(maxWidth: .infinity)
+		.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24))
+		.overlay {
+			RoundedRectangle(cornerRadius: 24)
+				.stroke(presentation.tone.color.opacity(0.22), lineWidth: 1)
+		}
+		.shadow(color: .black.opacity(0.05), radius: 12, y: 4)
+		.accessibilityElement(children: .combine)
+		.accessibilityLabel("\(presentation.title). \(presentation.detail)")
 	}
 }

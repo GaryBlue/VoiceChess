@@ -73,6 +73,7 @@ Release checklist: first-run permissions, offline-only speech on/off, OS speech-
   - `SpeechRecognizerManager.swift` prefers `SpeechTranscriber` and falls back to `SFSpeechRecognizer`. Offline-only recognition is enforced through `AppSettings`.
   - `VoiceSynthesizer.swift`, `AudioSessionManager.swift`, and the bundled `.aiff` assets provide speech, earcons, and audio-session coordination.
   - `ChessEngineManager`, `StockfishEngineManager`, and `MaiaCoreMLEngineManager` implement difficulty tiers; `PuzzleLibrary.swift` and `GameSessionStore.swift` provide puzzles and checkpointing.
+  - `ContentView.swift` presents a single voice-first status card with secondary microphone, transcript, history, and command cards. `VoiceStatusPresentation.swift` maps coordinator state to consistent visual tones and copy.
 - `VoiceChessTests/` — XCTest coverage converted from the standalone scripts.
 - `Tests/` — original standalone checks and speech-comparison tooling.
 - `Tools/` — lexicon generation, speech comparison, and Maia Core ML export utilities.
