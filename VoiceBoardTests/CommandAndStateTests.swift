@@ -24,6 +24,12 @@ final class CommandAndStateTests: XCTestCase {
 		check(VoiceCommandClassifier.fuzzyGlobalCommand("pawn to e four", matcher: matcher) == nil)
 		check(VoiceCommandClassifier.fuzzyGlobalCommand("undo", matcher: matcher) == nil)
 		check(VoiceCommandClassifier.fuzzyGlobalCommand("open settings", matcher: matcher) == nil)
+		// "under" is a common mishearing of the one-word undo command.
+		check(VoiceCommandClassifier.fuzzyGlobalCommand("under", matcher: matcher) == .undo)
+		check(VoiceCommandClassifier.fuzzyGlobalCommand("undue", matcher: matcher) == .undo)
+		// Short ordinary words must not borrow a command's other phrases.
+		check(VoiceCommandClassifier.fuzzyGlobalCommand("game", matcher: matcher) == nil)
+		check(VoiceCommandClassifier.fuzzyGlobalCommand("and", matcher: matcher) == nil)
 	}
 
 	func testThemeCommands() {

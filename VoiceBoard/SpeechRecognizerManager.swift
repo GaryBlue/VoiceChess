@@ -65,6 +65,14 @@ final class SpeechRecognizerManager {
 	private var useFallback = false
 	private(set) var backend: Backend?
 
+	#if DEBUG
+	private let debugRecordingPlayer = DebugRecordingPlayer()
+	private var debugRecordingFile: AVAudioFile?
+	private var debugRecordingURL: URL?
+	private var debugRecordingFrameCount = 0
+	private var lastRecordingURL: URL?
+	#endif
+
 	nonisolated func requestMicrophonePermission() async -> Bool {
 		#if os(macOS)
 		return await AVCaptureDevice.requestAccess(for: .audio)
@@ -170,6 +178,10 @@ final class SpeechRecognizerManager {
 			throw RecordingError("Connect or select a microphone and try again.")
 		}
 
+		#if DEBUG
+		startDebugRecording(format: format)
+		#endif
+
 		if let transcriber {
 			let live = try await LiveSpeechTranscription(transcriber: transcriber, inputFormat: format) { [weak self] readings, finished, error in
 				guard let self, activeCaptureID == captureID, backend == .speechTranscriber else { return }
@@ -202,6 +214,9 @@ final class SpeechRecognizerManager {
 			guard let self, self.activeCaptureID == captureID, self.engine != nil else { return }
 			self.liveTranscription?.append(copied.buffer)
 			self.request?.append(copied.buffer)
+			#if DEBUG
+			self.appendDebugRecording(copied.buffer)
+			#endif
 		}
 		self.engine = engine
 		engine.prepare()
@@ -222,7 +237,31 @@ final class SpeechRecognizerManager {
 		engine?.stop()
 		engine?.inputNode.removeTap(onBus: 0)
 		self.engine = nil
+		#if DEBUG
+		finishDebugRecording()
+		#endif
 		AudioSessionManager.shared.end(.recording)
+	}
+
+	/// Replays the most recent microphone capture. Debug builds only; the
+	/// toolbar exposes this to compare what the recognizer heard.
+	@discardableResult
+	func replayLastRecording() -> Bool {
+		#if DEBUG
+		guard let lastRecordingURL else { return false }
+		debugRecordingPlayer.stop()
+		Task { @MainActor [weak self] in
+			guard let self else { return }
+			do {
+				try await debugRecordingPlayer.play(lastRecordingURL)
+			} catch {
+				VoiceBoardLog.audio.error("Unable to replay the last recording: \(error.localizedDescription, privacy: .public)")
+			}
+		}
+		return true
+		#else
+		return false
+		#endif
 	}
 
 	func finishAudio() {
@@ -251,6 +290,61 @@ final class SpeechRecognizerManager {
 		liveTranscription?.cancel()
 		liveTranscription = nil
 	}
+
+	#if DEBUG
+	private func startDebugRecording(format: AVAudioFormat) {
+		finishDebugRecording()
+		debugRecordingPlayer.stop()
+		let url = FileManager.default.temporaryDirectory
+			.appendingPathComponent("VoiceBoard-recording-\(UUID().uuidString).caf")
+		do {
+			debugRecordingFile = try AVAudioFile(
+				forWriting: url,
+				settings: format.settings,
+				commonFormat: format.commonFormat,
+				interleaved: format.isInterleaved
+			)
+			debugRecordingURL = url
+			debugRecordingFrameCount = 0
+		} catch {
+			debugRecordingFile = nil
+			debugRecordingURL = nil
+			debugRecordingFrameCount = 0
+			VoiceBoardLog.audio.error("Unable to start debug recording: \(error.localizedDescription, privacy: .public)")
+		}
+	}
+
+	private func appendDebugRecording(_ buffer: AVAudioPCMBuffer) {
+		guard let debugRecordingFile else { return }
+		do {
+			try debugRecordingFile.write(from: buffer)
+			debugRecordingFrameCount += Int(buffer.frameLength)
+		} catch {
+			VoiceBoardLog.audio.error("Unable to record debug audio: \(error.localizedDescription, privacy: .public)")
+			self.debugRecordingFile = nil
+			if let debugRecordingURL {
+				try? FileManager.default.removeItem(at: debugRecordingURL)
+			}
+			debugRecordingURL = nil
+			debugRecordingFrameCount = 0
+		}
+	}
+
+	private func finishDebugRecording() {
+		guard let url = debugRecordingURL else { return }
+		debugRecordingFile = nil
+		debugRecordingURL = nil
+		if debugRecordingFrameCount > 0 {
+			if let lastRecordingURL {
+				try? FileManager.default.removeItem(at: lastRecordingURL)
+			}
+			lastRecordingURL = url
+		} else {
+			try? FileManager.default.removeItem(at: url)
+		}
+		debugRecordingFrameCount = 0
+	}
+	#endif
 
 	/// The tap callback is delivered on a realtime audio queue. Building the
 	/// closure in a nonisolated context prevents Swift from inferring MainActor
@@ -300,6 +394,39 @@ final class SpeechRecognizerManager {
 		}
 	}
 }
+
+#if DEBUG
+@MainActor
+private final class DebugRecordingPlayer: NSObject, AVAudioPlayerDelegate {
+	private var player: AVAudioPlayer?
+
+	func play(_ url: URL) async throws {
+		stop()
+		try await AudioSessionManager.shared.activate(.playback)
+		let player = try AVAudioPlayer(contentsOf: url)
+		player.delegate = self
+		guard player.prepareToPlay(), player.play() else {
+			throw RecordingError("Unable to play the last recording.")
+		}
+		self.player = player
+	}
+
+	func stop() {
+		player?.stop()
+		player = nil
+		AudioSessionManager.shared.end(.playback)
+	}
+
+	nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+		let id = ObjectIdentifier(player)
+		DispatchQueue.main.async { [weak self] in
+			guard let self, let active = self.player, ObjectIdentifier(active) == id else { return }
+			self.player = nil
+			AudioSessionManager.shared.end(.playback)
+		}
+	}
+}
+#endif
 
 struct RecordingError: LocalizedError {
 	let errorDescription: String?

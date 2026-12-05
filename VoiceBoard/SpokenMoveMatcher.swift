@@ -13,6 +13,9 @@ enum SpokenMatchPolicy {
 	static let connectorCost = 0.55
 	static let commandPrefixCost = 0.22
 	static let commandTargetCost = 0.30
+	// Short, high-impact commands get one extra consonant/vowel of slack, but
+	// only through their explicit one-word forms.
+	static let shortCommandCost = 0.5
 }
 
 enum PronunciationSetting: String, CaseIterable, Identifiable, Sendable {
@@ -315,6 +318,15 @@ struct SpokenMoveMatcher: Sendable {
 					if distance(reading[rankStart..<(rankStart + length)], rank) <= Self.destinationRankCost {
 						return true
 					}
+				}
+				// A recognizer can run the whole square into one word ("eating"
+				// for "E two") or mishear the rank's vowel. The file above still
+				// had to match tightly, so let a matching rank onset through and
+				// leave the full phrase distance to judge the rest of the sounds.
+				if rankStart == end,
+				   reading.count - rankStart >= shortestRank,
+				   reading[rankStart].symbol == rank.first?.symbol {
+					return true
 				}
 			}
 		}

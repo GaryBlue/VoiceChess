@@ -8,6 +8,12 @@ struct AppSettingsChecks {
 		let defaults = UserDefaults(suiteName: suite)!
 		defer { defaults.removePersistentDomain(forName: suite) }
 		let settings = AppSettings(defaults: defaults)
+		precondition(settings.voiceIdentifier == nil, "Automatic voice must be the default")
+		settings.voiceIdentifier = "com.apple.voice.enhanced.en-GB.Kate"
+		precondition(AppSettings(defaults: UserDefaults(suiteName: suite)!).voiceIdentifier
+			== "com.apple.voice.enhanced.en-GB.Kate")
+		settings.voiceIdentifier = nil
+		precondition(AppSettings(defaults: UserDefaults(suiteName: suite)!).voiceIdentifier == nil)
 		precondition(settings.offlineOnly, "New installs must default to offline")
 		settings.offlineOnly = false
 		precondition(!AppSettings(defaults: UserDefaults(suiteName: suite)!).offlineOnly,

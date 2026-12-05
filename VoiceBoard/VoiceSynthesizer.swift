@@ -99,8 +99,16 @@ enum Earcon {
 		beepTask = Task { await listeningBeep.play() }
 	}
 
+	/// Set by the coordinator when the player chooses a voice. nil restores
+	/// the system-preferred voice for the app language.
+	var selectedVoiceIdentifier: String?
+
 	func speak(_ text: String) {
 		speak(text, rate: AVSpeechUtteranceDefaultSpeechRate * 0.95)
+	}
+
+	func speak(_ text: String, voiceIdentifier: String?) {
+		speak(text, rate: AVSpeechUtteranceDefaultSpeechRate * 0.95, voiceIdentifier: voiceIdentifier)
 	}
 
 	func speakReadout(_ text: String) {
@@ -116,9 +124,9 @@ enum Earcon {
 		speakNextReadoutSegment(generation: generation, activateSession: true)
 	}
 
-	private func speak(_ text: String, rate: Float) {
+	private func speak(_ text: String, rate: Float, voiceIdentifier: String? = nil) {
 		stopSpeaking(preservingEarcons: true)
-		speakUtterance(text, rate: rate)
+		speakUtterance(text, rate: rate, voiceIdentifier: voiceIdentifier)
 	}
 
 	private func speakNextReadoutSegment(generation: Int, activateSession: Bool = false) {
@@ -128,7 +136,7 @@ enum Earcon {
 		speakUtterance(segment, rate: AVSpeechUtteranceDefaultSpeechRate * 0.72, activateSession: activateSession)
 	}
 
-	private func speakUtterance(_ text: String, rate: Float, activateSession: Bool = true) {
+	private func speakUtterance(_ text: String, rate: Float, activateSession: Bool = true, voiceIdentifier: String? = nil) {
 		let generation = speechGeneration
 		let precedingEarcon = earconTask
 		speechTask = Task { @MainActor in
@@ -144,9 +152,24 @@ enum Earcon {
 				VoiceBoardLog.audio.error("Unable to activate speech playback: \(error.localizedDescription, privacy: .public)")
 			}
 			guard generation == speechGeneration else { return }
-			let utterance = AVSpeechUtterance(string: Self.spokenChessSquares(in: text))
+			let utterance: AVSpeechUtterance
+			if text.starts(with: "<"),
+			   let ssml = AVSpeechUtterance(ssmlRepresentation: text) {
+				utterance = ssml
+			} else if let ssml = Self.ssmlForSquares(in: text),
+					  let spelled = AVSpeechUtterance(ssmlRepresentation: ssml) {
+				utterance = spelled
+			} else {
+				utterance = AVSpeechUtterance(string: Self.spokenChessSquares(in: text))
+			}
 			let language = Locale.current.identifier.replacing("_", with: "-")
-			utterance.voice = await Self.preferredVoice(for: language)
+			let explicitIdentifier = voiceIdentifier ?? selectedVoiceIdentifier
+			if let explicitIdentifier,
+			   let chosen = AVSpeechSynthesisVoice(identifier: explicitIdentifier) {
+				utterance.voice = chosen
+			} else {
+				utterance.voice = await Self.preferredVoice(for: language)
+			}
 			guard !Task.isCancelled else { return }
 			utterance.rate = rate
 			do {
@@ -275,6 +298,44 @@ enum Earcon {
 			result.replaceSubrange(range, with: ChessSpeechFormatting.square(String(result[range])))
 		}
 		return result
+	}
+
+	/// Builds SSML for a plain message that contains chess squares.
+	///
+	/// The plain form can let the voice swallow a file letter into the rank:
+	/// "Knight to A 1" is heard as "Knight to one". Wrapping just the letter
+	/// in a lowercase `say-as` keeps its full name without a pause or a
+	/// "capital" announcement. Returns nil when the text has no square so
+	/// ordinary messages stay on the plain path.
+	static func ssmlForSquares(in text: String) -> String? {
+		let spoken = spokenChessSquares(in: text)
+		guard let regex = try? NSRegularExpression(
+			pattern: "(?<![A-Za-z0-9])([A-Ha-h]) ([1-8])(?![A-Za-z0-9])"
+		) else { return nil }
+		let fullRange = NSRange(spoken.startIndex..<spoken.endIndex, in: spoken)
+		let matches = regex.matches(in: spoken, range: fullRange)
+		guard !matches.isEmpty else { return nil }
+
+		var result = ""
+		var cursor = spoken.startIndex
+		for match in matches {
+			guard let range = Range(match.range, in: spoken),
+				  let letterRange = Range(match.range(at: 1), in: spoken),
+				  let rankRange = Range(match.range(at: 2), in: spoken) else { continue }
+			result += escapedXML(spoken[cursor..<range.lowerBound])
+			let letter = spoken[letterRange].lowercased()
+			result += "<say-as interpret-as=\"characters\">\(letter)</say-as> \(spoken[rankRange])"
+			cursor = range.upperBound
+		}
+		result += escapedXML(spoken[cursor...])
+		return "<speak>\(result)</speak>"
+	}
+
+	private static func escapedXML(_ text: Substring) -> String {
+		String(text)
+			.replacingOccurrences(of: "&", with: "&amp;")
+			.replacingOccurrences(of: "<", with: "&lt;")
+			.replacingOccurrences(of: ">", with: "&gt;")
 	}
 
 	private static func preferredVoice(for language: String) async -> AVSpeechSynthesisVoice? {

@@ -74,7 +74,7 @@ nonisolated struct CrosswordGame: Codable, Sendable {
 
 	mutating func respond(to text: String, history: [String], lexicon: CrosswordLexicon) -> Response {
 		guard dictionaryVersion == CrosswordLexicon.version else { return Response(message: "This saved game needs dictionary \(dictionaryVersion). Start a new game to use the installed dictionary.") }
-		guard let command = CrosswordSpeech.parse(text) else { return Response(message: CrosswordSpeech.instructions) }
+		guard let command = CrosswordSpeech.parse(text) else { return Response(message: CrosswordSpeech.retryPrompt) }
 		switch command {
 		case .lastMove: return Response(message: lastComputerMove ?? "I have not played yet.", readAloud: true)
 		case .rack: return Response(message: rackReadout, readAloud: true)
@@ -119,7 +119,7 @@ nonisolated struct CrosswordGame: Codable, Sendable {
 		case .pass:
 			pending = .pass
 			return Response(message: pendingPrompt(.pass))
-		default: return Response(message: "Your turn. \(CrosswordSpeech.instructions)")
+		default: return Response(message: "Your turn. \(CrosswordSpeech.retryPrompt)")
 		}
 	}
 	private func pendingPrompt(_ pending: Pending) -> String {

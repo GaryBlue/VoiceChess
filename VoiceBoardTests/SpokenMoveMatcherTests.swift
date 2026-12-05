@@ -34,6 +34,25 @@ final class SpokenMoveMatcherTests: XCTestCase {
 		}
 	}
 
+	func testMergedDestinationWord() {
+		let matcher = makeMatcher()
+		let qe2 = SpokenMoveCandidate(uci: "d1e2", piece: "queen", captures: false)
+		let scores = matcher.scores(for: "queen eating", candidates: [qe2])
+		check(scores["d1e2"] != nil, "\(scores)")
+
+		// The relaxed rank onset must not make a different spoken rank fit.
+		for wrong in ["queen e three", "queen e four", "queen e eight"] {
+			check(matcher.scores(for: wrong, candidates: [qe2]).isEmpty, wrong)
+		}
+	}
+
+	func testMergedDestinationAsksForConfirmation() {
+		let engine = ChessEngineManager()
+		check(engine.loadPosition(fen: "4k3/8/8/8/8/8/8/3QK3 w - - 0 1"))
+		let match = engine.matchSpokenMove(["queen eating"], matcher: makeMatcher())
+		check(match == .confirm(uci: "d1e2", phrase: "Queen to E 2 check"), "\(match)")
+	}
+
 	func testCastling() {
 		for (text, san) in [("Castle king side.", "O-O"), ("castle kingside", "O-O"),
 							("castle queen side", "O-O-O"), ("castle queen's side", "O-O-O")] {

@@ -153,4 +153,73 @@ final class GameCoordinatorBehaviorTests: XCTestCase {
 		check(coordinator.currentState == .listening)
 		check(audio.beepCount == 1)
 	}
+
+	func testReplayLastRecordingDelegatesToSpeechService() {
+		let (coordinator, speech, _, _, _) = makeCoordinator()
+
+		coordinator.replayLastRecording()
+
+		check(speech.replayCount == 1)
+	}
+
+	func testReplayLastRecordingWithoutRecordingSpeaksFallback() {
+		let (coordinator, speech, audio, _, _) = makeCoordinator()
+		speech.replayResult = false
+
+		coordinator.replayLastRecording()
+
+		check(speech.replayCount == 1)
+		check(audio.spoken.last == "No recording to replay.")
+	}
+
+	func testReplayLastRecordingIsIgnoredWhileListening() {
+		let (coordinator, speech, _, _, _) = makeCoordinator()
+		coordinator.currentState = .listening
+
+		coordinator.replayLastRecording()
+
+		check(speech.replayCount == 0)
+	}
+
+	func testDebugSquareSpeechUsesForcedLetterNames() {
+		let (coordinator, _, audio, _, _) = makeCoordinator()
+
+		coordinator.debugSpeakChessSquares()
+
+		let speech = audio.spoken.last ?? ""
+		check(speech.hasPrefix("<speak>"))
+		check(speech.hasSuffix("</speak>"))
+		check(speech.contains("<say-as interpret-as=\"characters\">g</say-as><break time=\"0.08s\"/>7"))
+		check(speech.contains("<s>a</s>1"))
+		check(speech.components(separatedBy: "<break time=\"0.3s\"/>").count - 1 == 63)
+		check(!speech.contains("capital"))
+		check(!speech.contains("<phoneme"))
+	}
+
+	func testDebugSentenceSpeechUsesFullLetterNames() {
+		let (coordinator, _, audio, _, _) = makeCoordinator()
+
+		coordinator.debugSpeakChessSquareSentences()
+
+		let speech = audio.spoken.last ?? ""
+		check(speech.hasPrefix("<speak>"))
+		check(speech.hasSuffix("</speak>"))
+		check(speech.contains("Knight to <say-as interpret-as=\"characters\">a</say-as> 1."))
+		check(speech.contains("Knight to <say-as interpret-as=\"characters\">g</say-as> 7."))
+		check(speech.components(separatedBy: "Knight to ").count - 1 == 64)
+		check(!speech.contains("<break"))
+		check(!speech.contains("capital"))
+	}
+
+	func testDebugSquareSpeechStopsListeningBeforeSpeaking() {
+		let (coordinator, speech, audio, _, _) = makeCoordinator()
+		coordinator.currentState = .listening
+
+		coordinator.debugSpeakChessSquares()
+
+		check(speech.stopCount == 1)
+		check(audio.stopCount >= 1)
+		check(coordinator.currentState == .speakingResponse("Checking square pronunciation."))
+		check(audio.spoken.last?.hasPrefix("<speak>") == true)
+	}
 }

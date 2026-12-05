@@ -7,6 +7,7 @@ nonisolated enum CrosswordSpeech {
 		case rack, board, lastMove, row(Int), square(Int), score, bag, moves(Int?), check(String)
 	}
 	static let instructions = "Say play CAT across from H eight, or spell C alpha tango across from H eight. Include existing letters in the full word. To use a blank, add blank at followed by its square. Say yes to confirm, or no to cancel. Say ready after updating your tiles. Ask for my rack, the board, row eight, a square, the score, or tiles left. You can exchange letters or pass."
+	static let retryPrompt = "Say play CAT across from H eight, or say help for all commands."
 	static let contextualStrings = ["play", "spell", "across", "down", "from", "blank at", "yes", "no", "ready", "read my rack", "show me the board", "read row eight", "what is on H eight", "score", "tiles left", "exchange", "exchange all", "pass", "check word", "show me the moves", "repeat your move"]
 	static let phonetics = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet", "kilo", "lima", "mike", "november", "oscar", "papa", "quebec", "romeo", "sierra", "tango", "uniform", "victor", "whiskey", "xray", "yankee", "zulu"]
 	static func tokens(_ text: String) -> [String] {

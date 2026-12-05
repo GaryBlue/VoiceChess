@@ -33,6 +33,15 @@ nonisolated enum FuzzyGlobalCommand: String, CaseIterable, Equatable, Sendable {
 		case .backToGame: ["back to game", "return to game", "close settings", "go back to game"]
 		}
 	}
+
+	/// One-word forms that are safe to fuzzy-match. Only commands whose single
+	/// word cannot be confused with ordinary speech get an entry here.
+	var shortForms: [String] {
+		switch self {
+		case .undo: ["undo"]
+		default: []
+		}
+	}
 }
 
 nonisolated enum VoiceCommandClassifier {
@@ -94,6 +103,54 @@ nonisolated enum VoiceCommandClassifier {
 			.contains(normalizedCommand(text))
 	}
 
+	static func isListVoicesCommand(_ text: String) -> Bool {
+		[
+			"list voices", "list voice", "list the voices", "voice list", "show voices",
+			"show voice", "show the voices", "read voices", "name the voices",
+			"voice options", "what voices", "which voices", "what voices are available",
+			"which voices are available"
+		].contains(normalizedCommand(text))
+	}
+
+	static func isListAllVoicesCommand(_ text: String) -> Bool {
+		[
+			"list all voices", "list all voice", "list every voice", "show all voices",
+			"show every voice", "all voices", "all voice options"
+		].contains(normalizedCommand(text))
+	}
+
+	/// Extracts a requested voice name from phrases such as "change voice to
+	/// Kate" or "use voice Daniel". Returns nil when no name was supplied.
+	static func voiceChangeName(_ text: String) -> String? {
+		let words = self.words(in: text)
+		let prefixes: [[String]] = [
+			["change", "voice"], ["change", "the", "voice"],
+			["switch", "voice"], ["switch", "the", "voice"],
+			["set", "voice"], ["set", "the", "voice"],
+			["select", "voice"], ["select", "the", "voice"],
+			["use", "voice"], ["use", "the", "voice"]
+		]
+		for prefix in prefixes where words.starts(with: prefix) {
+			let name = words.dropFirst(prefix.count)
+				.filter { !["to", "too", "the", "with", "into"].contains($0) }
+				.joined(separator: " ")
+			return name.isEmpty ? nil : name
+		}
+		if words.first == "voice", words.count > 1 {
+			return words.dropFirst().joined(separator: " ")
+		}
+		return nil
+	}
+
+	static func isChangeVoiceCommand(_ text: String) -> Bool {
+		let phrase = normalizedCommand(text)
+		if isListVoicesCommand(text) || isListAllVoicesCommand(text) { return false }
+		if ["change voice", "change the voice", "change voice to", "switch voice",
+			"switch the voice", "next voice", "another voice", "choose a voice",
+			"pick a voice"].contains(phrase) { return true }
+		return voiceChangeName(text) != nil
+	}
+
 	static func theme(_ text: String) -> AppTheme? {
 		let phrase = normalizedCommand(text)
 		for theme in AppTheme.allCases {
@@ -136,11 +193,23 @@ nonisolated enum VoiceCommandClassifier {
 	}
 
 	/// Exact forms are handled by the dedicated predicates first. This is only a
-	/// fallback for longer, distinctive phrases with minor recognition errors.
+	/// fallback for distinctive phrases with minor recognition errors. Multiword
+	/// commands use the normal threshold; a one-word utterance can only match a
+	/// command's explicit short form.
 	@MainActor static func fuzzyGlobalCommand(_ text: String, matcher: SpokenMoveMatcher = .shared) -> FuzzyGlobalCommand? {
 		let phrase = normalizedCommand(text)
-		guard phrase.split(separator: " ").count >= 2 else { return nil }
-		guard !FuzzyGlobalCommand.allCases.contains(where: { $0.phrases.contains(phrase) }) else { return nil }
+		let words = phrase.split(separator: " ")
+		guard !words.isEmpty else { return nil }
+		guard !FuzzyGlobalCommand.allCases.contains(where: {
+			$0.phrases.contains(phrase) || $0.shortForms.contains(phrase)
+		}) else { return nil }
+		if words.count == 1 {
+			// Require enough phonetic evidence for a whole-word correction.
+			guard phrase.count >= 4 else { return nil }
+			return matcher.closestPhrase(to: phrase,
+										 candidates: FuzzyGlobalCommand.allCases,
+										 maximumCost: SpokenMatchPolicy.shortCommandCost) { $0.shortForms }
+		}
 		return matcher.closestPhrase(to: phrase,
 									 candidates: FuzzyGlobalCommand.allCases,
 									 maximumCost: SpokenMatchPolicy.commandPrefixCost) { $0.phrases }

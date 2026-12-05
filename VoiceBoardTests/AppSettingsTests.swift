@@ -43,6 +43,13 @@ final class AppSettingsTests: XCTestCase {
 		defaults.set("invalid", forKey: "settings.pronunciation")
 		check(settings.pronunciation == .automatic)
 
+		check(settings.voiceIdentifier == nil, "Automatic voice must be the default")
+		settings.voiceIdentifier = "com.apple.voice.enhanced.en-GB.Kate"
+		check(AppSettings(defaults: UserDefaults(suiteName: suite)!).voiceIdentifier
+			== "com.apple.voice.enhanced.en-GB.Kate")
+		settings.voiceIdentifier = nil
+		check(AppSettings(defaults: UserDefaults(suiteName: suite)!).voiceIdentifier == nil)
+
 		for offline in [true, false] {
 			for supported in [true, false] {
 				check(AppSettings.allowsLegacyRecognition(offlineOnly: offline, supportsOnDevice: supported)

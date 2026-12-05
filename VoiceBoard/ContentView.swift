@@ -86,6 +86,49 @@ struct ContentView: View {
 						.frame(maxWidth: .infinity, alignment: .leading)
 				}
 #endif
+#if DEBUG
+				ToolbarItem(placement: .primaryAction) {
+					Button {
+						coordinator.debugSpeakChessSquares()
+					} label: {
+						Label("Speak chess squares", systemImage: "speaker.wave.2")
+					}
+					.help("Speak every chess square with full letter names")
+				}
+				ToolbarItem(placement: .primaryAction) {
+					Button {
+						coordinator.debugSpeakChessSquareSentences()
+					} label: {
+						Label("Speak chess squares in sentences", systemImage: "text.bubble")
+					}
+					.help("Speak every chess square inside a move sentence")
+				}
+				ToolbarItem(placement: .primaryAction) {
+					Button {
+						coordinator.replayLastRecording()
+					} label: {
+						Label("Replay last recording", systemImage: "play.circle")
+					}
+					.disabled(!coordinator.canReplayLastRecording)
+					.help("Replay the last microphone recording")
+				}
+				ToolbarItem(placement: .primaryAction) {
+					Button {
+						coordinator.listVoices(.currentLocale)
+					} label: {
+						Label("List voices", systemImage: "waveform")
+					}
+					.help("Hear each voice in the current language")
+				}
+				ToolbarItem(placement: .primaryAction) {
+					Button {
+						coordinator.listVoices(.all)
+					} label: {
+						Label("List all voices", systemImage: "waveform.badge.plus")
+					}
+					.help("Hear every installed voice")
+				}
+#endif
 				ToolbarItem(placement: .primaryAction) {
 					Button {
 						coordinator.openSettings()
@@ -291,7 +334,7 @@ struct ContentView: View {
 			return game.instructions + "\n\nUniversal commands: help, repeat, restart, settings, theme, pronunciation."
 		}
 		return "Say a move such as “pawn to E four”. For promotion, say “promote to queen” (queen is the default).\n\n" +
-			"Commands: help, hint, repeat, undo, settings, restart.\n" +
+			"Commands: help, hint, repeat, undo, settings, restart, list voices, change voice.\n" +
 			"Readouts: call out the board, tell me rank four, show me the moves, call out the last three moves, find pieces by colour and type.\n" +
 			"History edits: revert to move N."
 	}
@@ -352,6 +395,20 @@ struct ContentView: View {
 						}
 					}
 					Text(coordinator.theme.explanation)
+						.font(.caption)
+						.foregroundStyle(.secondary)
+				}
+				Section("Voice") {
+					Picker("Speech voice", selection: Binding(
+						get: { coordinator.selectedVoiceIdentifier ?? "" },
+						set: { coordinator.setVoice(identifier: $0.isEmpty ? nil : $0) }
+					)) {
+						Text("Automatic").tag("")
+						ForEach(VoiceCatalog.currentLocaleVoices) { voice in
+							Text(voice.displayName).tag(voice.identifier)
+						}
+					}
+					Text("Say ‘list voices’ to hear the voices in this language, ‘list all voices’ for every installed voice, or ‘change voice to Kate’ to choose one.")
 						.font(.caption)
 						.foregroundStyle(.secondary)
 				}

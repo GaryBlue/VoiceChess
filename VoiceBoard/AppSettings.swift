@@ -23,7 +23,8 @@ final class AppSettings {
 		defaults.register(defaults: [
 			"settings.offlineOnly": true,
 			"settings.theme": AppTheme.auto.rawValue,
-			"settings.pronunciation": PronunciationSetting.automatic.rawValue
+			"settings.pronunciation": PronunciationSetting.automatic.rawValue,
+			"settings.voiceIdentifier": ""
 		])
 	}
 
@@ -45,6 +46,15 @@ final class AppSettings {
 	var pronunciation: PronunciationSetting {
 		get { defaults.string(forKey: "settings.pronunciation").flatMap(PronunciationSetting.init(rawValue:)) ?? .automatic }
 		set { defaults.set(newValue.rawValue, forKey: "settings.pronunciation") }
+	}
+
+	/// nil means the system-preferred voice for the current language.
+	var voiceIdentifier: String? {
+		get {
+			let value = defaults.string(forKey: "settings.voiceIdentifier") ?? ""
+			return value.isEmpty ? nil : value
+		}
+		set { defaults.set(newValue ?? "", forKey: "settings.voiceIdentifier") }
 	}
 
 	static func allowsLegacyRecognition(offlineOnly: Bool, supportsOnDevice: Bool) -> Bool {

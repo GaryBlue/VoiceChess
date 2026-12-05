@@ -8,6 +8,7 @@ protocol AppSettingsProviding: AnyObject {
 	var assistLevel: AssistSetting { get set }
 	var theme: AppTheme { get set }
 	var pronunciation: PronunciationSetting { get set }
+	var voiceIdentifier: String? { get set }
 }
 
 extension AppSettings: AppSettingsProviding {}
@@ -36,6 +37,11 @@ protocol SpeechServicing: AnyObject {
 	func fallBackAfterTranscriptionFailure() -> Bool
 	func resetCapture()
 	func stopListening()
+
+	/// Debug-only: replays the most recent microphone capture. Returns false
+	/// when no recording is available.
+	@discardableResult
+	func replayLastRecording() -> Bool
 }
 
 /// The spoken-output surface used by the coordinator. Keeping this behind a
@@ -43,8 +49,10 @@ protocol SpeechServicing: AnyObject {
 @MainActor
 protocol AudioOutputServicing: AnyObject {
 	var onSpeechFinished: (@MainActor @Sendable () -> Void)? { get set }
+	var selectedVoiceIdentifier: String? { get set }
 
 	func speak(_ text: String)
+	func speak(_ text: String, voiceIdentifier: String?)
 	func speakReadout(_ text: String)
 	func playListeningBeep()
 	func playEarcon(_ cue: Earcon, onFinished: (@MainActor @Sendable () -> Void)?)
@@ -54,6 +62,12 @@ protocol AudioOutputServicing: AnyObject {
 extension AudioOutputServicing {
 	func playEarcon(_ cue: Earcon) {
 		playEarcon(cue, onFinished: nil)
+	}
+
+	/// Most outputs only need the selected voice; a voice audition can override
+	/// it per utterance.
+	func speak(_ text: String, voiceIdentifier: String?) {
+		speak(text)
 	}
 }
 

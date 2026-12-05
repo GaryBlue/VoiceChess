@@ -67,6 +67,17 @@ enum VoiceGame: Codable {
 		}
 	}
 
+	/// A brief reminder for input that was heard but not understood. Keeping this
+	/// separate from `instructions` avoids re-reading the full rules every turn.
+	var retryPrompt: String {
+		switch self {
+		case .crossword: CrosswordSpeech.retryPrompt
+		case .connectFour: "Say column one through column seven."
+		case .checkers: "Say a move such as C three to D four."
+		case .hangman: "Say letter A, or guess word apple."
+		}
+	}
+
 	var result: String? {
 		switch self {
 		case .crossword(let game): game.result
@@ -174,7 +185,7 @@ enum VoiceGame: Codable {
 			}
 			if let result { return Response(message: result + " Say new game to play again.") }
 			guard let column = readings.prefix(8).lazy.compactMap({ ConnectFourGame.spokenColumn($0) }).first else {
-				return Response(message: instructions)
+				return Response(message: retryPrompt)
 			}
 			guard game.play(column: column) else { return Response(message: "Column \(column + 1) is full. Choose another column.") }
 			var message = "You played column \(column + 1)."
@@ -196,7 +207,7 @@ enum VoiceGame: Codable {
 			}
 			if let result { return Response(message: result + " Say new game to play again.") }
 			guard let guess = readings.prefix(8).lazy.compactMap({ Self.hangmanGuess($0) }).first else {
-				return Response(message: instructions)
+				return Response(message: retryPrompt)
 			}
 			let feedback = game.guess(guess)
 			self = .hangman(game)

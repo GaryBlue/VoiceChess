@@ -7,6 +7,7 @@ final class FakeSettings: AppSettingsProviding {
 	var assistLevel: AssistSetting = .auto
 	var theme: AppTheme = .auto
 	var pronunciation: PronunciationSetting = .automatic
+	var voiceIdentifier: String?
 }
 
 @MainActor
@@ -24,6 +25,8 @@ final class FakeSpeechService: SpeechServicing {
 	private(set) var finishCount = 0
 	private(set) var resetCount = 0
 	private(set) var fallbackCount = 0
+	private(set) var replayCount = 0
+	var replayResult = true
 
 	private var levelSink: (@MainActor (Float) -> Void)?
 	private var resultSink: (([String], Bool, Error?) -> Void)?
@@ -68,6 +71,12 @@ final class FakeSpeechService: SpeechServicing {
 		clearSinks()
 	}
 
+	@discardableResult
+	func replayLastRecording() -> Bool {
+		replayCount += 1
+		return replayResult
+	}
+
 	func stopListening() {
 		stopCount += 1
 		clearSinks()
@@ -82,13 +91,19 @@ final class FakeSpeechService: SpeechServicing {
 @MainActor
 final class FakeAudioOutput: AudioOutputServicing {
 	var onSpeechFinished: (@MainActor @Sendable () -> Void)?
+	var selectedVoiceIdentifier: String?
 	private(set) var spoken: [String] = []
+	private(set) var voiceSpoken: [(text: String, identifier: String?)] = []
 	private(set) var readouts: [String] = []
 	private(set) var earcons: [Earcon] = []
 	private(set) var beepCount = 0
 	private(set) var stopCount = 0
 
 	func speak(_ text: String) { spoken.append(text) }
+	func speak(_ text: String, voiceIdentifier: String?) {
+		spoken.append(text)
+		voiceSpoken.append((text, voiceIdentifier))
+	}
 	func speakReadout(_ text: String) { readouts.append(text) }
 	func playListeningBeep() { beepCount += 1 }
 

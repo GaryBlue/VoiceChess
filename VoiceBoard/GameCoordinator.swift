@@ -156,6 +156,7 @@ final class GameCoordinator: ObservableObject {
 	@Published private(set) var assistLevel: AssistSetting
 	@Published private(set) var theme: AppTheme
 	@Published private(set) var pronunciation: PronunciationSetting
+	@Published private(set) var selectedVoiceIdentifier: String?
 	var effectiveAssistance: AssistanceLevel { assistLevel.resolved(for: selectedDifficulty) }
 
 	func setAssistLevel(_ level: AssistSetting) {
@@ -183,6 +184,103 @@ final class GameCoordinator: ObservableObject {
 		speakSettings(detail: setting.explanation)
 	}
 
+	private struct VoiceSample {
+		let identifier: String
+		let text: String
+	}
+
+	private var voiceSamples: [VoiceSample] = []
+
+	/// Speaks each voice saying its own name and a chess square. Capture is
+	/// stopped first so the recognizer cannot hear the audition and cut it off.
+	func listVoices(_ scope: VoiceListScope = .currentLocale) {
+		let options = VoiceCatalog.voices(scope)
+		voiceSamples = []
+		guard let first = options.first else {
+			speakSettings(detail: "No speech voices are installed.")
+			return
+		}
+		stopForBackground()
+		shouldResumeListeningAfterBackground = false
+		currentState = .speakingResponse("Listing voices.")
+		voiceSamples = options.dropFirst().map {
+			VoiceSample(identifier: $0.identifier, text: VoiceCatalog.sampleSpeech(for: $0))
+		}
+		synthesizer.speak(VoiceCatalog.sampleSpeech(for: first), voiceIdentifier: first.identifier)
+	}
+
+	/// Changes the saved speech voice. With no name, advances to the next voice
+	/// for the current locale; pass "automatic" to restore the system voice.
+	func changeVoice(to phrase: String?) {
+		voiceSamples = []
+		let options = VoiceCatalog.allVoices
+		guard !options.isEmpty else {
+			speakSettings(detail: "No speech voices are installed.")
+			return
+		}
+		let target: VoiceOption?
+		if let phrase {
+			let query = VoiceCommandClassifier.normalizedCommand(phrase)
+			if ["automatic", "auto", "system", "default"].contains(query) {
+				target = nil
+			} else {
+				guard let found = VoiceCatalog.resolve(phrase, among: options) else {
+					speakSettings(detail: "I didn't recognize that voice. Say list voices to hear the names.")
+					return
+				}
+				target = found
+			}
+		} else {
+			let localeOptions = VoiceCatalog.currentLocaleVoices
+			guard !localeOptions.isEmpty else {
+				speakSettings(detail: "No speech voices are installed for this language.")
+				return
+			}
+			let current = localeOptions.firstIndex { $0.identifier == selectedVoiceIdentifier }
+			let next = current.map { ($0 + 1) % localeOptions.count } ?? 0
+			target = localeOptions[next]
+		}
+		stopForBackground()
+		settings.voiceIdentifier = target?.identifier
+		selectedVoiceIdentifier = target?.identifier
+		synthesizer.selectedVoiceIdentifier = target?.identifier
+		let detail = target.map { "Voice is now \($0.displayName)." } ?? "Voice is now automatic."
+		speakSettings(detail: detail)
+	}
+
+	/// Direct selection used by the settings picker. A nil identifier restores
+	/// the automatic voice for the current language.
+	func setVoice(identifier: String?) {
+		voiceSamples = []
+		stopForBackground()
+		settings.voiceIdentifier = identifier
+		selectedVoiceIdentifier = identifier
+		synthesizer.selectedVoiceIdentifier = identifier
+		let detail = VoiceCatalog.option(for: identifier).map { "Voice is now \($0.displayName)." }
+			?? "Voice is now automatic."
+		speakSettings(detail: detail)
+	}
+
+	private func handleVoiceCommandIfNeeded(_ text: String) -> Bool {
+		if VoiceCommandClassifier.isListAllVoicesCommand(text) {
+			listVoices(.all)
+			return true
+		}
+		if VoiceCommandClassifier.isListVoicesCommand(text) {
+			listVoices(.currentLocale)
+			return true
+		}
+		if let name = VoiceCommandClassifier.voiceChangeName(text) {
+			changeVoice(to: name)
+			return true
+		}
+		if VoiceCommandClassifier.isChangeVoiceCommand(text) {
+			changeVoice(to: nil)
+			return true
+		}
+		return false
+	}
+
 	private var stateBeforeSettings: GameState?
 
 	var canOpenSettings: Bool {
@@ -191,6 +289,58 @@ final class GameCoordinator: ObservableObject {
 		default: true
 		}
 	}
+
+	var canReplayLastRecording: Bool {
+		switch currentState {
+		case .requestingPermission, .recoveringAudio, .listening, .finishingRecognition,
+			 .processingPlayerMove, .thinking:
+			false
+		default:
+			true
+		}
+	}
+
+	/// Debug-only: replays the audio of the most recent microphone capture.
+	func replayLastRecording() {
+		guard canReplayLastRecording else { return }
+		synthesizer.stopSpeaking()
+		guard speechManager.replayLastRecording() else {
+			currentState = .speakingResponse("No recording to replay.")
+			synthesizer.speak("No recording to replay.")
+			return
+		}
+	}
+
+	#if DEBUG
+	/// Debug-only: speaks every square with full letter names so the
+	/// pronunciations can be checked by ear (or by the microphone).
+	func debugSpeakChessSquares() {
+		speakDebugSquares(ChessSpeechSquares.sequenceSpeech(ChessSpeechSquares.allSquares))
+	}
+
+	/// Debug-only: speaks every square inside a move sentence, which is how the
+	/// app normally announces a move. Connected speech can change how a letter
+	/// sounds, so this is the form to check for live announcements.
+	func debugSpeakChessSquareSentences() {
+		speakDebugSquares(ChessSpeechSquares.sentenceSpeech(ChessSpeechSquares.allSquares))
+	}
+
+	/// Stops capture before a debug sweep. Otherwise the recognizer can hear the
+	/// sweep, treat it as speech, and start a turn that cuts playback off.
+	private func speakDebugSquares(_ text: String) {
+		switch currentState {
+		case .thinking, .processingPlayerMove, .recoveringAudio:
+			// Leave the turn machinery alone; the sweep simply speaks over it.
+			synthesizer.stopSpeaking()
+			synthesizer.speak(text)
+		default:
+			stopForBackground()
+			shouldResumeListeningAfterBackground = false
+			currentState = .speakingResponse("Checking square pronunciation.")
+			synthesizer.speak(text)
+		}
+	}
+	#endif
 
 	func openSettings() {
 		guard !settingsPresented else { speakSettings(); return }
@@ -229,7 +379,8 @@ final class GameCoordinator: ObservableObject {
 	}
 
 	private func speakSettings(detail: String? = nil) {
-		let message = "Settings. Offline-only speech recognition is \(offlineOnly ? "on" : "off"). Assist level is \(assistLevel.title). Theme is \(theme.title). Pronunciation is \(pronunciation.title). Say assist auto, assist full, assist some, assist none, assist help, theme auto, theme light, theme dark, theme help, pronunciation automatic, pronunciation american, pronunciation british, pronunciation help, offline only on, offline only off, or back to game. \(detail ?? "")"
+		let voice = VoiceCatalog.option(for: selectedVoiceIdentifier)?.displayName ?? "automatic"
+		let message = "Settings. Offline-only speech recognition is \(offlineOnly ? "on" : "off"). Assist level is \(assistLevel.title). Theme is \(theme.title). Pronunciation is \(pronunciation.title). Voice is \(voice). Say assist auto, assist full, assist some, assist none, assist help, theme auto, theme light, theme dark, theme help, pronunciation automatic, pronunciation american, pronunciation british, pronunciation help, offline only on, offline only off, list voices, list all voices, change voice to a voice name, change voice for the next voice, or back to game. \(detail ?? "")"
 		currentState = .speakingResponse(message)
 		synthesizer.speak(message)
 	}
@@ -241,6 +392,7 @@ final class GameCoordinator: ObservableObject {
 	}
 
 	private func handleSettingsCommand(_ text: String) {
+		if handleVoiceCommandIfNeeded(text) { return }
 		let phrase = normalizedCommand(text)
 		if let level = AssistSetting.allCases.first(where: {
 			["assist \($0.rawValue)", "assist level \($0.rawValue)", "assistance \($0.rawValue)", $0.rawValue].contains(phrase)
@@ -305,19 +457,26 @@ final class GameCoordinator: ObservableObject {
 	private static let affirmativeMoveReplies: Set<String> = ["yes", "yeah", "yep", "correct"]
 	private static let negativeMoveReplies: Set<String> = ["no", "nope", "cancel"]
 	private var moveQuestion: (question: MoveQuestion, prompt: String)?
+	/// The player's move whose announcement is still speaking. The AI turn
+	/// starts when that announcement finishes, so its reply is never mixed into
+	/// the same utterance or spoken over the player's move.
+	private var pendingAITurnAfterPlayerAnnouncement: String?
 	@Published private(set) var inputLevel: Float = 0
 	private var peakDecibels: Float?
 	var microphoneName: String { speechManager.microphoneName }
 	var recognitionBackendName: String? { speechManager.backend?.rawValue }
 	private var contextualStrings: [String] {
-		["settings", "open settings"] + gameContextualStrings
+		["settings", "open settings", "list voices", "list all voices", "show voices",
+		 "voice options", "change voice", "change the voice", "next voice"] + gameContextualStrings
 	}
 	private var gameContextualStrings: [String] {
 		if settingsPresented {
 			return ["assist auto", "assist full", "assist some", "assist none", "assist help",
 					"theme auto", "theme light", "theme dark", "theme help",
 					"pronunciation automatic", "pronunciation american", "pronunciation british", "pronunciation help",
-					"offline only on", "offline only off", "back to game", "close settings", "repeat", "done"]
+					"offline only on", "offline only off", "list voices", "list all voices", "show voices",
+					"voice options", "change voice", "change the voice", "next voice",
+					"back to game", "close settings", "repeat", "done"]
 		}
 		if case .restart = pendingSessionConfirmation { return RestartChoice.allCases.flatMap(\.phrases) }
 		if let voiceGame { return ["restart"] + voiceGame.contextualStrings }
@@ -422,6 +581,8 @@ final class GameCoordinator: ObservableObject {
 		self.assistLevel = settings.assistLevel
 		self.theme = settings.theme
 		self.pronunciation = settings.pronunciation
+		self.selectedVoiceIdentifier = settings.voiceIdentifier
+		self.synthesizer.selectedVoiceIdentifier = settings.voiceIdentifier
 		self.synthesizer.onSpeechFinished = { [weak self] in
 			self?.handleSpeechFinished()
 		}
@@ -658,6 +819,7 @@ final class GameCoordinator: ObservableObject {
 		cancelCrosswordResponse()
 		pendingSessionConfirmation = nil
 		pendingAIMoveEarcon = nil
+		pendingAITurnAfterPlayerAnnouncement = nil
 		resumeAITurnAfterAnnouncement = false
 		speechManager.stopListening()
 		permissionTask?.cancel()
@@ -682,6 +844,7 @@ final class GameCoordinator: ObservableObject {
 	
 	func startPlayerTurn() {
 		guard canStart else { return }
+		voiceSamples = []
 		pendingAIMoveEarcon = nil
 		synthesizer.stopSpeaking()
 		recognitionTimeout?.cancel()
@@ -884,6 +1047,7 @@ final class GameCoordinator: ObservableObject {
 			cancelCrosswordResponse()
 			currentState = .speakingResponse("Crossword paused. Say ready to continue.")
 		}
+		voiceSamples = []
 		pendingAIMoveEarcon = nil
 		persistCheckpoint()
 		switch currentState {
@@ -929,6 +1093,11 @@ final class GameCoordinator: ObservableObject {
 		}
 		if let moveQuestion {
 			askMoveQuestion(moveQuestion.question, moveQuestion.prompt)
+			return
+		}
+		if let playerSan = pendingAITurnAfterPlayerAnnouncement {
+			pendingAITurnAfterPlayerAnnouncement = nil
+			processAITurn(playerSan: playerSan)
 			return
 		}
 		if startGameAfterColorAnnouncement || resumeAITurnAfterAnnouncement,
@@ -1008,6 +1177,17 @@ final class GameCoordinator: ObservableObject {
 				startPlayerTurn()
 				return
 			}
+			// A pause in a voice game should quietly resume listening. Reading a
+			// microphone diagnostic or the game prompt after every silence makes
+			// the game feel like it is nagging the player.
+			if error == nil, voiceGame != nil {
+				transcript = ""
+				alternativeTranscripts = []
+				speechManager.stopListening()
+				currentState = .waitingForPlayer
+				startPlayerTurn()
+				return
+			}
 			let message = unheardMoveMessage(error)
 			speechManager.stopListening()
 			currentState = .moveRejected(reason: message)
@@ -1081,6 +1261,9 @@ final class GameCoordinator: ObservableObject {
 					"offline only off", "turn offline only off", "disable offline only",
 					"done", "back", "back to game", "close settings", "cancel", "repeat", "help"]
 				.contains(normalizedCommand(text)) || isSettingsCommand(text)
+				|| VoiceCommandClassifier.isListAllVoicesCommand(text)
+				|| VoiceCommandClassifier.isListVoicesCommand(text)
+				|| VoiceCommandClassifier.isChangeVoiceCommand(text)
 		}
 		if isSettingsCommand(preferredCommandTranscript(text)) { return true }
 		if case .restart = pendingSessionConfirmation { return restartChoice(from: text) != nil }
@@ -1139,6 +1322,9 @@ final class GameCoordinator: ObservableObject {
 
 	private func isExactVoiceCommand(_ text: String) -> Bool {
 		if isSettingsCommand(text) { return true }
+		if VoiceCommandClassifier.isListAllVoicesCommand(text)
+			|| VoiceCommandClassifier.isListVoicesCommand(text)
+			|| VoiceCommandClassifier.isChangeVoiceCommand(text) { return true }
 		if isHelpCommand(text) || isNewGameCommand(text) { return true }
 		guard gameStarted, voiceGame == nil else { return isRepeatCommand(text) }
 		if isCancelPuzzleCommand(text) || isPuzzleStartCommand(text)
@@ -1155,6 +1341,9 @@ final class GameCoordinator: ObservableObject {
 
 	private func isActionableVoiceCommand(_ text: String) -> Bool {
 		if isHelpCommand(text) || isNewGameCommand(text) || isRepeatCommand(text) { return true }
+		if VoiceCommandClassifier.isListAllVoicesCommand(text)
+			|| VoiceCommandClassifier.isListVoicesCommand(text)
+			|| VoiceCommandClassifier.isChangeVoiceCommand(text) { return true }
 		let phrase = normalizedCommand(text)
 		let words = Set(phrase.split(separator: " ").map(String.init))
 		if !gameStarted { return isSetupChoice(from: words, phrase: phrase) }
@@ -1270,6 +1459,7 @@ final class GameCoordinator: ObservableObject {
 		}
 		if let pronunciation = VoiceCommandClassifier.pronunciation(rawText) { setPronunciation(pronunciation); return }
 		if isSettingsCommand(rawText) { openSettings(); return }
+		if handleVoiceCommandIfNeeded(rawText) { return }
 		if let confirmation = pendingSessionConfirmation {
 			handleSessionConfirmation(confirmation, reply: rawText)
 			return
@@ -1332,6 +1522,13 @@ final class GameCoordinator: ObservableObject {
 		if var game = voiceGame {
 			if isRepeatCommand(rawText), let message = lastComputerAnnouncement {
 				announce(message)
+				return
+			}
+			let readings = [rawText] + alternativeTranscripts
+			if isUnusableVoiceGameInput(readings, game: game) {
+				transcript = ""
+				alternativeTranscripts = []
+				startPlayerTurn()
 				return
 			}
 			if case .crossword(let crossword) = game {
@@ -1415,13 +1612,12 @@ final class GameCoordinator: ObservableObject {
 		}
 		let match = engine.matchSpokenMove([rawText] + alternativeTranscripts, matcher: matcher)
 		if let pendingQuestion {
-			moveQuestion = pendingQuestion
-			switch match {
-			case .confirm, .chooseOrigin, .chooseDestination, .unheard:
-				startPlayerTurn()
+			// A recognized replacement replaces the pending question, even when
+			// the replacement itself needs confirmation. Keep the old question
+			// only when the reply could not be understood at all.
+			if case .unheard = match {
+				askMoveQuestion(pendingQuestion.question, pendingQuestion.prompt)
 				return
-			case .play, .illegal:
-				break
 			}
 		}
 		switch match {
@@ -1440,6 +1636,26 @@ final class GameCoordinator: ObservableObject {
 		}
 	}
 
+	private func isUnusableVoiceGameInput(_ readings: [String], game: VoiceGame) -> Bool {
+		let cleaned = readings
+			.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+			.filter { !$0.isEmpty }
+		guard !cleaned.isEmpty else { return true }
+		if cleaned.contains(where: { game.accepts($0, matcher: matcher) }) { return false }
+		return cleaned.allSatisfy(isFillerOrNoise)
+	}
+
+	private func isFillerOrNoise(_ text: String) -> Bool {
+		let words = VoiceCommandClassifier.words(in: text)
+		guard !words.isEmpty else { return true }
+		let fillers: Set<String> = [
+			"uh", "um", "er", "ah", "eh", "hmm", "hm", "mm", "mmm",
+			"mhm", "huh", "oh", "ooh", "ugh", "agh"
+		]
+		if words.allSatisfy({ fillers.contains($0) }) { return true }
+		return words.count == 1 && words[0].count <= 2
+	}
+
 	private func askMoveQuestion(_ question: MoveQuestion, _ prompt: String) {
 		moveQuestion = (question, prompt)
 		currentState = .speakingResponse(prompt)
@@ -1456,7 +1672,12 @@ final class GameCoordinator: ObservableObject {
 			synthesizer.playEarcon(move.earcon)
 			moveHistory.append("Player: \(san)")
 			persistCheckpoint()
-			if !finishGameIfNeeded() { processAITurn(playerSan: san) }
+			let playerAnnouncement = "You played \(engine.spokenRepresentation(for: san))."
+			if finishGameIfNeeded(moveAnnouncement: playerAnnouncement) { return }
+			lastComputerAnnouncement = playerAnnouncement
+			pendingAITurnAfterPlayerAnnouncement = san
+			currentState = .speakingResponse(playerAnnouncement)
+			synthesizer.speak(playerAnnouncement)
 		} else {
 			rejectSpokenMove(san, rawText: rawText)
 		}
@@ -1491,7 +1712,7 @@ final class GameCoordinator: ObservableObject {
 		} else {
 			message = setupMessage
 		}
-		let help = message + " Say settings to change speech recognition or chess assistance."
+		let help = message + " Say settings to change speech recognition or chess assistance. Say list voices to hear the available voices, list all voices for every installed voice, or change voice to a name."
 		lastComputerAnnouncement = help
 		currentState = .speakingResponse(help)
 		synthesizer.speak(help)
@@ -2425,11 +2646,10 @@ final class GameCoordinator: ObservableObject {
 		pendingDangerAnnouncement = currentDangers().first { !announcedDangerSquares.contains($0.square) }
 
 		let playerAnnouncement = playerSan.map { "You played \(engine.spokenRepresentation(for: $0)). " } ?? ""
-		let speechText = playerAnnouncement + moveAnnouncement
-		lastComputerAnnouncement = speechText
-		currentState = .speakingResponse(speechText)
+		lastComputerAnnouncement = playerAnnouncement + moveAnnouncement
+		currentState = .speakingResponse(moveAnnouncement)
 		persistCheckpoint()
-		synthesizer.speak(speechText)
+		synthesizer.speak(moveAnnouncement)
 	}
 
 	private func currentDangers() -> [ChessEngineManager.ImmediateDanger] {
@@ -2476,6 +2696,11 @@ final class GameCoordinator: ObservableObject {
 
 	private func handleSpeechFinished() {
 		guard permissionIssue == nil else { return }
+		if let next = voiceSamples.first {
+			voiceSamples.removeFirst()
+			synthesizer.speak(next.text, voiceIdentifier: next.identifier)
+			return
+		}
 		if settingsPresented {
 			if case .speakingResponse = currentState { startPlayerTurn() }
 			return
@@ -2491,6 +2716,11 @@ final class GameCoordinator: ObservableObject {
 		case .speakingResponse where pendingSessionConfirmation != nil:
 			startPlayerTurn()
 		case .speakingResponse:
+			if let playerSan = pendingAITurnAfterPlayerAnnouncement {
+				pendingAITurnAfterPlayerAnnouncement = nil
+				processAITurn(playerSan: playerSan)
+				return
+			}
 			if announcePendingDanger() { return }
 			if boardReadAfterPuzzleRestore {
 				boardReadAfterPuzzleRestore = false
