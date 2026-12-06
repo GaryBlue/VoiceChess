@@ -39,58 +39,66 @@ enum ChessDifficulty: String, CaseIterable, Identifiable, Codable {
 	case ten = "10"
 	case eleven = "11"
 	case twelve = "12"
+	case thirteen = "13"
 	var id: String { rawValue }
 
-	// Older saves used bare level numbers, starting with Maia 800 at level 1.
+	// Preserve opponent strength across the original, 12-level and 13-level ladders.
 	init(from decoder: Decoder) throws {
 		let container = try decoder.singleValueContainer()
 		let stored = try container.decode(String.self)
-		if stored.hasPrefix("level-"), let level = Self(rawValue: String(stored.dropFirst(6))) {
-			self = level
-		} else if let oldLevel = Int(stored), (1...11).contains(oldLevel),
-				  let level = Self(rawValue: String(oldLevel + 1)) {
-			self = level
+		let number: Int?
+		if stored.hasPrefix("v2-level-") {
+			number = Int(stored.dropFirst(9))
+		} else if stored.hasPrefix("level-"), let old = Int(stored.dropFirst(6)), (1...12).contains(old) {
+			number = old >= 3 ? old + 1 : old
+		} else if let old = Int(stored), (1...11).contains(old) {
+			number = old == 1 ? 2 : old + 2
 		} else {
+			number = nil
+		}
+		guard let number, let level = Self(rawValue: String(number)) else {
 			throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unknown difficulty: \(stored)")
 		}
+		self = level
 	}
 
 	func encode(to encoder: Encoder) throws {
 		var container = encoder.singleValueContainer()
-		try container.encode("level-\(rawValue)")
+		try container.encode("v2-level-\(rawValue)")
 	}
 
 	var skillLevel: Int {
 		switch self {
-		case .one, .two, .three, .four, .five, .six, .seven, .eight: 0
-		case .nine: 5
-		case .ten: 9
-		case .eleven: 14
-		case .twelve: 20
+		case .one, .two, .three, .four, .five, .six, .seven, .eight, .nine: 0
+		case .ten: 5
+		case .eleven: 9
+		case .twelve: 14
+		case .thirteen: 20
 		}
 	}
 
 	var maiaElo: Int? {
 		switch self {
-		case .one: 600
+		case .one: 700
 		case .two: 800
-		case .three: 1000
-		case .four: 1200
-		case .five: 1400
-		case .six: 1600
-		case .seven: 1800
-		case .eight: 2000
-		case .nine, .ten, .eleven, .twelve: nil
+		case .three: 900
+		case .four: 1000
+		case .five: 1200
+		case .six: 1400
+		case .seven: 1600
+		case .eight: 1800
+		case .nine: 2000
+		case .ten, .eleven, .twelve, .thirteen: nil
 		}
 	}
 
 	/// Rounded Stockfish skill-level ratings; the app's shorter think times make these approximate.
 	var estimatedStockfishElo: Int? {
 		switch self {
-		case .nine: 2200
-		case .ten: 2700
-		case .eleven: 3000
-		case .one, .two, .three, .four, .five, .six, .seven, .eight, .twelve: nil
+		case .ten: 2200
+		case .eleven: 2700
+		case .twelve: 3000
+		case .one, .two, .three, .four, .five, .six, .seven, .eight, .nine, .thirteen: nil
 		}
 	}
 
@@ -105,11 +113,11 @@ enum ChessDifficulty: String, CaseIterable, Identifiable, Codable {
 
 	var moveTimeMilliseconds: Int {
 		switch self {
-		case .one, .two, .three, .four, .five, .six, .seven, .eight: 0
-		case .nine: 300
-		case .ten: 600
-		case .eleven: 1200
-		case .twelve: 1800
+		case .one, .two, .three, .four, .five, .six, .seven, .eight, .nine: 0
+		case .ten: 300
+		case .eleven: 600
+		case .twelve: 1200
+		case .thirteen: 1800
 		}
 	}
 }
@@ -210,8 +218,8 @@ final class ChessEngineManager {
 			"horse to", "horse takes", "castle to", "castle takes", "tower to", "tower takes",
 			"queen takes", "king takes", "takes", "capture", "castles kingside",
 			"castles queenside", "en passant", "promote to queen", "promote to rook", "promote to bishop",
-			"promote to knight", "board", "repeat", "undo", "hint", "suggest a move", "new game", "random", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
-			"level one", "level two", "level three", "level four", "level five", "level six", "level seven", "level eight", "level nine", "level ten", "level eleven", "level twelve", "yes", "no",
+			"promote to knight", "board", "repeat", "undo", "hint", "suggest a move", "new game", "random", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen",
+			"level one", "level two", "level three", "level four", "level five", "level six", "level seven", "level eight", "level nine", "level ten", "level eleven", "level twelve", "level thirteen", "yes", "no",
 			"puzzle", "puzzle mode", "mate in one", "mate in two", "mate in three", "next puzzle", "continue", "repeat", "cancel",
 			"call out the board", "call out the moves", "call out the last", "read the moves", "revert to move", "where is the", "where are the",
 			"call out rank", "tell me", "tell me where", "show me", "move history", "the black bishops"

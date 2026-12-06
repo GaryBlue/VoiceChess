@@ -1708,7 +1708,7 @@ final class GameCoordinator: ObservableObject {
 		} else if gameStarted {
 			message = "Say a chess move such as Pawn to E Four. Other commands include hint, repeat, undo, revert to move three, and restart. For a readout, try call out the board, tell me rank four, show me the moves, call out the last three moves, or tell me where the black bishops are."
 		} else if setupStage == .chessDifficulty {
-			message = "Chess difficulties one to eight play Maia at 600 to 2000 Elo. Nine to eleven play Stockfish at about 2200 to 3000 Elo. Twelve is full-strength Stockfish."
+			message = "Chess difficulties one to nine play Maia at 700 to 2000 Elo. Ten to twelve play Stockfish at about 2200 to 3000 Elo. Thirteen is full-strength Stockfish."
 		} else {
 			message = setupMessage
 		}
@@ -2447,7 +2447,7 @@ final class GameCoordinator: ObservableObject {
 
 	private func chooseChessDifficulty(from words: Set<String>) {
 		guard let difficulty = parseDifficulty(from: words) else {
-			speakSetupPrompt("Choose chess difficulty from one to twelve.", stage: .chessDifficulty)
+			speakSetupPrompt("Choose chess difficulty from one to thirteen.", stage: .chessDifficulty)
 			return
 		}
 		selectedDifficulty = difficulty
@@ -2505,6 +2505,7 @@ final class GameCoordinator: ObservableObject {
 		if !words.isDisjoint(with: ["ten", "10"]) { return .ten }
 		if !words.isDisjoint(with: ["eleven", "11"]) { return .eleven }
 		if !words.isDisjoint(with: ["twelve", "12"]) { return .twelve }
+		if !words.isDisjoint(with: ["thirteen", "13"]) { return .thirteen }
 		return nil
 	}
 
@@ -2560,7 +2561,7 @@ final class GameCoordinator: ObservableObject {
 		Task { @MainActor [weak self] in
 			guard let self else { return }
 			do {
-				let uciMove = try await stockfish.bestMove(fen: fen, difficulty: .twelve)
+				let uciMove = try await stockfish.bestMove(fen: fen, difficulty: .thirteen)
 				guard case .thinking = currentState,
 					  let san = engine.sanForUCIMove(uciMove) else { return }
 				let message = "One suggestion is \(engine.spokenRepresentation(for: san))."

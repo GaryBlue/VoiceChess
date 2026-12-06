@@ -147,7 +147,7 @@ nonisolated enum VoiceCommandClassifier {
 		if isListVoicesCommand(text) || isListAllVoicesCommand(text) { return false }
 		if ["change voice", "change the voice", "change voice to", "switch voice",
 			"switch the voice", "next voice", "another voice", "choose a voice",
-			"pick a voice"].contains(phrase) { return true }
+			"pick a voice", "set voice", "set the voice"].contains(phrase) { return true }
 		return voiceChangeName(text) != nil
 	}
 
